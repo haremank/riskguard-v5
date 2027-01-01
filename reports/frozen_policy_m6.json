@@ -1,0 +1,20 @@
+{
+  "locked_at": "2026-12-31T16:00:57.675162+00:00",
+  "locked_on_month": 6,
+  "m7_touched": false,
+  "tau_rej": 0.16666667,
+  "tau_rev": 0.08074047,
+  "tau_step": 0.01960784,
+  "q0": 0.03821339,
+  "q1": 0.99635833,
+  "marginal_q": 0.04747853,
+  "min_product_limit": 190.0,
+  "step_up_limit_multiplier": 0.5,
+  "model_version": "riskguard-v5-no_age",
+  "policy_version": "policy-m6-v1",
+  "prompt_version": "prompt-triage-v1",
+  "rule_version": "rules-v1.1",
+  "rule_version_sha": "938f9f77c5b2f5bf8c19c38320a22de2ea729d138e6d220607ea3db08c7bf6e0",
+  "champion_path": "reports/artifacts/champion_no_age.json",
+  "challenger_dir": "reports/artifacts/challenger_no_age"
+}

@@ -1,0 +1,649 @@
+"""FastAPI deterministic low-latency decision gateway with idempotency (409), Shadow Logging, Kill Switch, Auth/RBAC & Outbox."""
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import sqlite3
+import threading
+import time
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+
+_LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]", "testserver"})
+_CTX_INIT_LOCK = threading.RLock()
+
+from riskguard.config import REPO_ROOT, load_yaml
+from riskguard.data.shared_features import (
+    canonicalize_features,
+    compute_feature_sha256,
+    transform_single_row,
+)
+from riskguard.db import connect_audit_db
+from riskguard.gateway.auth import (
+    ROLE_ANALYST,
+    ROLE_AUDITOR,
+    ROLE_OFFICER,
+    ROLE_SERVICE,
+    authenticate_request,
+    is_auth_required,
+)
+from riskguard.gateway.decision_core import KillSwitchMode, PolicyParams, decide_single
+from riskguard.gateway.platform_runtime import (
+    PlatformMetrics,
+    dispatch_pending_outbox,
+    enqueue_outbox_event,
+    evaluate_circuit_breakers,
+)
+from riskguard.gateway.rule_guards import redact_audit_payload
+from riskguard.gateway.zen_rules import ZenRuleEngineAdapter
+from riskguard.modeling.challenger import MonotoneLightGBMChallenger
+from riskguard.modeling.scorecard import PDOScorecard
+
+
+class EvaluateRequest(BaseModel):
+    idempotency_key: str | None = Field(default=None, min_length=1, max_length=128)
+    request_month: int | None = Field(default=None, ge=0, le=7)
+    features: dict[str, Any]
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class OverrideRequest(BaseModel):
+    decision_id: str = Field(min_length=1)
+    new_action: str = Field(pattern="^(approve|step_up_cap|manual_review|reject)$")
+    reviewer_id: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+    # Deprecated client field: ignored on write; server inherits policy_version from decisions row.
+    policy_rev: str | None = Field(default=None)
+
+
+class RuleDecisionRequest(BaseModel):
+    status: str = Field(pattern="^(approved|rejected)$")
+    decided_by: str = Field(min_length=1)
+    decided_reason: str = Field(min_length=1)
+
+
+class GatewayContext:
+    """Holds loaded models, rule YAML path, kill-switch YAML path, frozen policy, and audit DB."""
+
+    def __init__(
+        self,
+        *,
+        db_path: str | pathlib.Path,
+        champion: PDOScorecard,
+        challenger: MonotoneLightGBMChallenger,
+        policy: PolicyParams,
+        rules_path: pathlib.Path,
+        kill_switch_path: pathlib.Path,
+        triage_runner: Callable[[dict[str, Any], sqlite3.Connection], dict[str, Any]] | None = None,
+    ) -> None:
+        self.db_path = pathlib.Path(db_path) if str(db_path) != ":memory:" else ":memory:"
+        self.conn = connect_audit_db(db_path, init_schema=True, check_same_thread=False)
+        self.db_lock = threading.RLock()
+        self.champion = champion
+        self.challenger = challenger
+        self.policy = policy
+        self.rules_path = rules_path
+        self.kill_switch_path = kill_switch_path
+        self.triage_runner = triage_runner
+        self.metrics = PlatformMetrics()
+        self._cfg_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+        self._cfg_lock = threading.RLock()
+        self._runtime_override_mode: KillSwitchMode | None = None
+        self._runtime_override_llm: bool | None = None
+
+    def _read_yaml_cached(self, path: pathlib.Path) -> dict[str, Any]:
+        """F-11: mtime/size-keyed in-memory YAML cache to eliminate per-request disk parsing."""
+        st = path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        key = str(path)
+        with self._cfg_lock:
+            hit = self._cfg_cache.get(key)
+            if hit is not None and hit[0] == sig:
+                return hit[1]
+        parsed = load_yaml(path)
+        with self._cfg_lock:
+            self._cfg_cache[key] = (sig, parsed)
+        return parsed
+
+    def read_kill_switch(self) -> tuple[KillSwitchMode, bool]:
+        cfg = self._read_yaml_cached(self.kill_switch_path)
+        mode = str(cfg.get("mode", "normal"))
+        if mode not in ("normal", "champion_only", "rules_only"):
+            mode = "rules_only"
+        llm_enabled = bool(cfg.get("llm_triage_enabled", False))
+        if self._runtime_override_mode is not None:
+            mode = self._runtime_override_mode
+        if self._runtime_override_llm is not None:
+            llm_enabled = self._runtime_override_llm
+        return mode, llm_enabled  # type: ignore[return-value]
+
+    def read_rules(self) -> dict[str, Any]:
+        return self._read_yaml_cached(self.rules_path)
+
+
+def _build_default_triage_runner(
+    champion: PDOScorecard,
+    challenger: MonotoneLightGBMChallenger,
+    db_lock: threading.RLock | None = None,
+) -> Callable[[dict[str, Any], sqlite3.Connection], dict[str, Any]]:
+    """Bind the read-only case triage agent (passes db_lock so LLM HTTP I/O runs strictly unlocked)."""
+    def _runner(decision_row: dict[str, Any], conn: sqlite3.Connection) -> dict[str, Any]:
+        from riskguard.agents.case_triage_agent import run_case_triage
+
+        return run_case_triage(
+            str(decision_row["decision_id"]),
+            conn,
+            champion,
+            challenger,
+            db_lock=db_lock,
+            use_live_env_llm=True,
+        )
+
+    return _runner
+
+
+def load_default_context(
+    db_path: str | pathlib.Path | None = None,
+    frozen_policy_path: pathlib.Path | None = None,
+) -> GatewayContext:
+    env_fp = os.environ.get("RISKGUARD_POLICY_PATH", "").strip()
+    v2_path = REPO_ROOT / "reports" / "frozen_policy_m6_v2.json"
+    v1_path = REPO_ROOT / "reports" / "frozen_policy_m6.json"
+    fp_path = frozen_policy_path or (pathlib.Path(env_fp) if env_fp else (v2_path if v2_path.exists() else v1_path))
+    fp = json.loads(fp_path.read_text(encoding="utf-8"))
+    champion = PDOScorecard.load(REPO_ROOT / fp["champion_path"])
+    challenger = MonotoneLightGBMChallenger.load(REPO_ROOT / fp["challenger_dir"])
+    policy = PolicyParams(
+        tau_rej=float(fp["tau_rej"]),
+        tau_rev=float(fp["tau_rev"]),
+        tau_step=float(fp["tau_step"]),
+        q0=float(fp["q0"]),
+        q1=float(fp["q1"]),
+        min_product_limit=float(fp["min_product_limit"]),
+        step_up_limit_multiplier=float(fp["step_up_limit_multiplier"]),
+        model_version=str(fp["model_version"]),
+        policy_version=str(fp["policy_version"]),
+        prompt_version=str(fp.get("prompt_version", "prompt-triage-v2")),
+        cp_gray_zone_triggers_step_up=bool(fp.get("cp_gray_zone_triggers_step_up", True)),
+        champion_tau_rej=float(fp["champion_tau_rej"]) if fp.get("champion_tau_rej") is not None else None,
+        champion_tau_rev=float(fp["champion_tau_rev"]) if fp.get("champion_tau_rev") is not None else None,
+        champion_tau_step=float(fp["champion_tau_step"]) if fp.get("champion_tau_step") is not None else None,
+        champion_q0=float(fp["champion_q0"]) if fp.get("champion_q0") is not None else None,
+        champion_q1=float(fp["champion_q1"]) if fp.get("champion_q1") is not None else None,
+    )
+    target_db = db_path or (REPO_ROOT / "reports" / "artifacts" / "riskguard_audit.db")
+    ctx = GatewayContext(
+        db_path=target_db,
+        champion=champion,
+        challenger=challenger,
+        policy=policy,
+        rules_path=REPO_ROOT / "configs" / "hard_rules_v1.yaml",
+        kill_switch_path=REPO_ROOT / "configs" / "kill_switch.yaml",
+    )
+    ctx.triage_runner = _build_default_triage_runner(champion, challenger, db_lock=ctx.db_lock)
+    return ctx
+
+
+def _row_to_response(row: sqlite3.Row, *, idempotent_replay: bool, redacted_fields: list[str] | None = None) -> dict[str, Any]:
+    keys = set(row.keys())
+    hard_hits_raw = row["hard_rule_hits_json"] if "hard_rule_hits_json" in keys else None
+    return {
+        "decision_id": row["decision_id"],
+        "idempotency_key": row["idempotency_key"],
+        "idempotent_replay": idempotent_replay,
+        "feature_sha256": row["feature_sha256"],
+        "model_version": row["model_version"],
+        "rule_version": row["rule_version"],
+        "policy_version": row["policy_version"],
+        "prompt_version": row["prompt_version"],
+        "champion_score": float(row["champion_score"]),
+        "champion_prob": float(row["champion_prob"]) if ("champion_prob" in keys and row["champion_prob"] is not None) else None,
+        "challenger_prob": float(row["challenger_prob"]) if row["challenger_prob"] is not None else None,
+        "conformal_set": row["conformal_set"],
+        "action": row["action"],
+        "limit_multiplier": float(row["limit_multiplier"]),
+        "effective_limit": float(row["effective_limit"]) if ("effective_limit" in keys and row["effective_limit"] is not None) else None,
+        "appeal_eligibility": row["appeal_eligibility"] if "appeal_eligibility" in keys else None,
+        "priority_level": row["priority_level"] if "priority_level" in keys else None,
+        "hard_rule_hits": json.loads(hard_hits_raw) if hard_hits_raw else [],
+        "reason_codes": json.loads(row["reason_codes_json"]),
+        "kill_switch_mode": row["kill_switch_mode"],
+        "latency_ms": float(row["latency_ms"]),
+        "trace_id": row["trace_id"],
+        "needs_llm_triage": row["action"] != "approve",
+        "redacted_fields": redacted_fields or [],
+        "created_at": row["created_at"],
+    }
+
+
+def create_app(ctx: GatewayContext | None = None) -> FastAPI:
+    from riskguard.gateway.dashboard_routes import create_dashboard_router
+
+    app = FastAPI(title="RiskGuard v5.0-Final Decision Gateway", version="5.0.0")
+    app.state.ctx = ctx
+    app.include_router(create_dashboard_router())
+
+    @app.middleware("http")
+    async def add_security_headers(request: Request, call_next: Callable[..., Any]) -> Response:
+        # Loopback Origin CSRF guard on all mutating HTTP verbs.
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            origin = request.headers.get("origin")
+            if origin:
+                origin_host = (urlparse(origin).hostname or "").lower()
+                if origin_host not in _LOOPBACK_HOSTS:
+                    return JSONResponse(status_code=403, content={"detail": "CSRF_ORIGIN_BLOCKED"})
+        resp = await call_next(request)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["X-Frame-Options"] = "DENY"
+        resp.headers["Referrer-Policy"] = "no-referrer"
+        if request.url.path in ("/", "/dashboard"):
+            resp.headers["Content-Security-Policy"] = (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "img-src 'self' data:; connect-src 'self'; object-src 'none'; "
+                "base-uri 'self'; frame-ancestors 'none'"
+            )
+        if request.url.path.startswith("/v1/"):
+            resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    def get_ctx() -> GatewayContext:
+        if app.state.ctx is not None:
+            return app.state.ctx
+        with _CTX_INIT_LOCK:
+            if app.state.ctx is None:
+                app.state.ctx = load_default_context()
+        return app.state.ctx
+
+    @app.get("/metrics", include_in_schema=False)
+    def prometheus_metrics() -> Response:
+        c = get_ctx()
+        return Response(content=c.metrics.render_prometheus(), media_type="text/plain; version=0.0.4; charset=utf-8")
+
+    @app.get("/v1/health")
+    def health() -> dict[str, Any]:
+        c = get_ctx()
+        mode, llm_enabled = c.read_kill_switch()
+        with c.db_lock:
+            fk = int(c.conn.execute("PRAGMA foreign_keys;").fetchone()[0])
+        return {
+            "status": "ok",
+            "kill_switch_mode": mode,
+            "llm_triage_enabled": llm_enabled,
+            "auth_required": is_auth_required(),
+            "model_version": c.policy.model_version,
+            "policy_version": c.policy.policy_version,
+            "foreign_keys_enabled": fk == 1,
+        }
+
+    @app.post("/v1/risk/evaluate")
+    def evaluate(
+        req: EvaluateRequest,
+        request: Request,
+        response: Response,
+        idempotency_key_hdr: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, Any]:
+        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER}))
+        t0 = time.perf_counter()
+        c = get_ctx()
+        idem_key = (idempotency_key_hdr or req.idempotency_key or "").strip()
+        if not idem_key:
+            raise HTTPException(status_code=400, detail="Missing Idempotency-Key header or body.idempotency_key")
+
+        # Redact any non-model raw identifiers before hashing/storage (HMAC-SHA256).
+        clean_raw, redacted_fields = redact_audit_payload(req.features)
+        try:
+            transformed = transform_single_row(clean_raw, include_protected=False)
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail=f"INVALID_FEATURE_INPUT: {exc}") from exc
+        canon = canonicalize_features(transformed)
+        feat_sha = compute_feature_sha256(transformed)
+
+        with c.db_lock:
+            existing = c.conn.execute(
+                "SELECT * FROM decisions WHERE idempotency_key = ?", (idem_key,)
+            ).fetchone()
+        if existing is not None:
+            if existing["feature_sha256"] != feat_sha:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": "IDEMPOTENCY_CONFLICT",
+                        "message": "Same idempotency_key reused with different feature_sha256 payload.",
+                        "idempotency_key": idem_key,
+                        "existing_feature_sha256": existing["feature_sha256"],
+                        "incoming_feature_sha256": feat_sha,
+                    },
+                )
+            response.headers["X-Idempotent-Replay"] = "true"
+            return _row_to_response(existing, idempotent_replay=True, redacted_fields=redacted_fields)
+
+        mode, _ = c.read_kill_switch()
+        rule_cfg = c.read_rules()
+
+        # Synchronous Shadow Logging: always compute Champion score & Challenger probability for audit!
+        champ_res = c.champion.predict_single(transformed, top_k_reasons=3)
+        chall_res = c.challenger.predict_single(transformed, include_shap=False)
+        dec = decide_single(
+            features=transformed,
+            champion_prob=champ_res["prob"],
+            challenger_prob=chall_res["prob"],
+            rule_config=rule_cfg,
+            policy=c.policy,
+            kill_switch_mode=mode,
+        )
+
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 4)
+        decision_id = f"dec_{uuid.uuid4().hex[:16]}"
+        trace_id = f"tr_{uuid.uuid4().hex[:16]}"
+        created_at = datetime.now(UTC).isoformat()
+
+        # Persist canonical model features + full decision contract fields for exact idempotent replay (F-10).
+        features_json = json.dumps(canon, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        champ_prob_r = round(champ_res["prob"], 10)
+        hard_hits_json = json.dumps(dec.hard_rule_hits, ensure_ascii=True)
+        try:
+            with c.db_lock:
+                c.conn.execute(
+                    """
+                    INSERT INTO decisions (
+                        decision_id, idempotency_key, request_month, features_json, feature_sha256,
+                        model_version, rule_version, policy_version, prompt_version,
+                        champion_score, champion_prob, challenger_prob, conformal_set, action,
+                        limit_multiplier, effective_limit, appeal_eligibility, priority_level,
+                        hard_rule_hits_json, reason_codes_json, kill_switch_mode, latency_ms, trace_id, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        decision_id,
+                        idem_key,
+                        req.request_month,
+                        features_json,
+                        feat_sha,
+                        c.policy.model_version,
+                        dec.rule_version,
+                        c.policy.policy_version,
+                        c.policy.prompt_version,
+                        round(champ_res["score"], 8),
+                        champ_prob_r,
+                        round(chall_res["prob"], 10),
+                        dec.conformal_set,
+                        dec.action,
+                        dec.limit_multiplier,
+                        dec.effective_limit,
+                        dec.appeal_eligibility,
+                        dec.priority_level,
+                        hard_hits_json,
+                        json.dumps(dec.reason_codes, ensure_ascii=True),
+                        mode,
+                        latency_ms,
+                        trace_id,
+                        created_at,
+                    ),
+                )
+                if dec.action != "approve":
+                    enqueue_outbox_event(
+                        c.conn,
+                        event_type="DecisionFlagged",
+                        aggregate_id=decision_id,
+                        payload={
+                            "decision_id": decision_id,
+                            "action": dec.action,
+                            "conformal_set": dec.conformal_set,
+                            "policy_version": c.policy.policy_version,
+                            "appeal_eligibility": dec.appeal_eligibility,
+                        },
+                    )
+        except sqlite3.IntegrityError:
+            with c.db_lock:
+                row = c.conn.execute(
+                    "SELECT * FROM decisions WHERE idempotency_key = ?", (idem_key,)
+                ).fetchone()
+            if row is not None and row["feature_sha256"] == feat_sha:
+                response.headers["X-Idempotent-Replay"] = "true"
+                return _row_to_response(row, idempotent_replay=True, redacted_fields=redacted_fields)
+            raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT")
+
+        c.metrics.decisions_total.labels(action=dec.action, kill_switch_mode=mode).inc()
+        c.metrics.decision_latency_s.observe(latency_ms / 1000.0)
+
+        with c.db_lock:
+            saved = c.conn.execute(
+                "SELECT * FROM decisions WHERE decision_id = ?", (decision_id,)
+            ).fetchone()
+        return _row_to_response(saved, idempotent_replay=False, redacted_fields=redacted_fields)
+
+    @app.post("/v1/risk/cases/{decision_id}/triage")
+    def triage_case(decision_id: str, request: Request) -> dict[str, Any]:
+        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER}))
+        c = get_ctx()
+        with c.db_lock:
+            row = c.conn.execute("SELECT * FROM decisions WHERE decision_id = ?", (decision_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Decision not found: {decision_id}")
+
+        # Low-risk approve: 0-cost deterministic fast close (no LLM call!)
+        if row["action"] == "approve":
+            return {
+                "decision_id": decision_id,
+                "llm_called": False,
+                "fast_closed": True,
+                "needs_human_review": False,
+                "summary": "Auto-approved low-risk application; skipped LLM triage (0 cost).",
+            }
+
+        _, llm_enabled = c.read_kill_switch()
+        if not llm_enabled or c.triage_runner is None:
+            # F-12: record execution_mode='kill_switch_disabled' & verifier_passed=NULL so KPI is never polluted!
+            fallback_payload = {
+                "decision_id": decision_id,
+                "recommended_action": row["action"],
+                "needs_human_review": True,
+                "fallback_used": True,
+                "summary": "LLM triage disabled or unavailable; routed directly to human queue.",
+            }
+            span_id = f"sp_{uuid.uuid4().hex[:16]}"
+            with c.db_lock:
+                c.conn.execute(
+                    """
+                    INSERT INTO agent_traces (
+                        span_id, trace_id, decision_id, agent_kind, gen_ai_system, gen_ai_model,
+                        execution_mode, tool_calls_json, aida_triggered, verifier_passed, verifier_errors,
+                        output_json, fallback_used, created_at
+                    ) VALUES (?, ?, ?, 'case_triage', 'deterministic', 'kill-switch-fallback',
+                              'kill_switch_disabled', '[]', 0, NULL, NULL, ?, 1, ?)
+                    """,
+                    (span_id, row["trace_id"], decision_id, json.dumps(fallback_payload), datetime.now(UTC).isoformat()),
+                )
+            return fallback_payload
+
+        # CRITICAL: do NOT hold c.db_lock while executing external LLM HTTP I/O inside triage_runner!
+        out = c.triage_runner(dict(row), c.conn)
+        res_lbl = "pass" if out.get("verifier_passed") else "fail_closed"
+        c.metrics.agent_verifier_total.labels(execution_mode=str(out.get("gen_ai_system", "unknown")), result=res_lbl).inc()
+        return out
+
+    @app.post("/v1/risk/overrides")
+    def create_override(req: OverrideRequest, request: Request) -> dict[str, Any]:
+        principal = authenticate_request(request, allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}))
+        effective_reviewer = principal.subject if is_auth_required() else req.reviewer_id
+        c = get_ctx()
+        with c.db_lock:
+            dec = c.conn.execute(
+                "SELECT * FROM decisions WHERE decision_id = ?",
+                (req.decision_id,),
+            ).fetchone()
+            if dec is None:
+                raise HTTPException(status_code=404, detail=f"Decision not found: {req.decision_id}")
+            # F-06: block overriding non-appealable hard rule rejects (sqlite3.Row requires .keys())!
+            appeal_elig = dec["appeal_eligibility"] if "appeal_eligibility" in dec.keys() else None  # noqa: SIM118
+            if appeal_elig == "HARD_REJECT_NO_APPEAL":
+                raise HTTPException(
+                    status_code=409,
+                    detail="HARD_REJECT_OVERRIDE_FORBIDDEN: non-appealable P0 hard rule reject cannot be overridden.",
+                )
+            # F-06: chain old_action from the most recent override if one exists.
+            prev_ovr = c.conn.execute(
+                "SELECT new_action FROM human_overrides WHERE decision_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                (req.decision_id,),
+            ).fetchone()
+            old_action = str(prev_ovr["new_action"]) if prev_ovr is not None else str(dec["action"])
+            inherited_policy_rev = str(dec["policy_version"])
+            override_id = f"ovr_{uuid.uuid4().hex[:16]}"
+            created_at = datetime.now(UTC).isoformat()
+            c.conn.execute(
+                """
+                INSERT INTO human_overrides (
+                    override_id, decision_id, old_action, new_action, reviewer_id, reason, policy_rev, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (override_id, req.decision_id, old_action, req.new_action, effective_reviewer, req.reason, inherited_policy_rev, created_at),
+            )
+            enqueue_outbox_event(
+                c.conn,
+                event_type="OverrideApplied",
+                aggregate_id=override_id,
+                payload={
+                    "override_id": override_id,
+                    "decision_id": req.decision_id,
+                    "old_action": old_action,
+                    "new_action": req.new_action,
+                    "reviewer_id": effective_reviewer,
+                    "policy_rev": inherited_policy_rev,
+                },
+            )
+        return {
+            "override_id": override_id,
+            "decision_id": req.decision_id,
+            "old_action": old_action,
+            "new_action": req.new_action,
+            "reviewer_id": effective_reviewer,
+            "policy_rev": inherited_policy_rev,
+            "append_only": True,
+            "created_at": created_at,
+        }
+
+    @app.post("/v1/risk/rule-candidates/import-archive")
+    def import_archived_rule_candidates(request: Request) -> dict[str, Any]:
+        """Explicitly copy read-only archived candidates into gateway_db as pending_human_approval."""
+        authenticate_request(request, allowed_roles=frozenset({ROLE_OFFICER}))
+        c = get_ctx()
+        archive_db = REPO_ROOT / "reports" / "artifacts" / "eval_harness.db"
+        if not archive_db.exists():
+            raise HTTPException(status_code=404, detail="eval_harness archive DB not found")
+        ro_uri = f"file:{archive_db.as_posix()}?mode=ro"
+        ro_conn = sqlite3.connect(ro_uri, uri=True)
+        ro_conn.row_factory = sqlite3.Row
+        try:
+            rows = [dict(r) for r in ro_conn.execute("SELECT * FROM rule_candidates").fetchall()]
+        finally:
+            ro_conn.close()
+        imported: list[str] = []
+        skipped: list[dict[str, str]] = []
+        with c.db_lock:
+            for r in rows:
+                exists = c.conn.execute("SELECT 1 FROM rule_candidates WHERE rule_id = ?", (r["rule_id"],)).fetchone()
+                if exists:
+                    skipped.append({"rule_id": r["rule_id"], "reason": "already_exists"})
+                    continue
+                try:
+                    c.conn.execute(
+                        """
+                        INSERT INTO rule_candidates (
+                            rule_id, rule_version, expression_yaml, expression_sha256,
+                            source_month, sandbox_month, m6_delta_recall, m6_delta_fpr, m6_jaccard_max,
+                            status
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending_human_approval')
+                        """,
+                        (
+                            r["rule_id"], r["rule_version"], r["expression_yaml"], r["expression_sha256"],
+                            r["source_month"], r["sandbox_month"], r["m6_delta_recall"], r["m6_delta_fpr"],
+                            r["m6_jaccard_max"],
+                        ),
+                    )
+                    imported.append(str(r["rule_id"]))
+                except sqlite3.IntegrityError as exc:
+                    skipped.append({"rule_id": str(r["rule_id"]), "reason": str(exc)})
+        return {"imported": imported, "skipped": skipped}
+
+    @app.post("/v1/risk/rule-candidates/{rule_id}/decide")
+    def decide_rule_candidate(rule_id: str, req: RuleDecisionRequest, request: Request) -> dict[str, Any]:
+        """Human-only approve/reject transition protected by SQLite Refusal Safety + approved-immutability triggers."""
+        principal = authenticate_request(request, allowed_roles=frozenset({ROLE_OFFICER}))
+        effective_actor = principal.subject if is_auth_required() else req.decided_by
+        c = get_ctx()
+        decided_at = datetime.now(UTC).isoformat()
+        with c.db_lock:
+            row = c.conn.execute("SELECT * FROM rule_candidates WHERE rule_id = ?", (rule_id,)).fetchone()
+            if row is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Rule candidate {rule_id} not in gateway_db (import from archive first if read-only).",
+                )
+            try:
+                c.conn.execute(
+                    """
+                    UPDATE rule_candidates
+                    SET status = ?, decided_by = ?, decided_reason = ?, decided_at = ?
+                    WHERE rule_id = ?
+                    """,
+                    (req.status, effective_actor, req.decided_reason, decided_at, rule_id),
+                )
+                enqueue_outbox_event(
+                    c.conn,
+                    event_type="RuleCandidateDecided",
+                    aggregate_id=rule_id,
+                    payload={"rule_id": rule_id, "status": req.status, "decided_by": effective_actor},
+                )
+            except sqlite3.IntegrityError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            updated = c.conn.execute("SELECT * FROM rule_candidates WHERE rule_id = ?", (rule_id,)).fetchone()
+        return dict(updated)
+
+    @app.post("/v1/platform/circuit-breakers/evaluate")
+    def run_circuit_breakers(request: Request, apply_override: bool = False, window_minutes: int = 15) -> dict[str, Any]:
+        """Evaluate P0 15m circuit breakers from kill_switch.yaml and optionally trip runtime degradation."""
+        authenticate_request(request, allowed_roles=frozenset({ROLE_OFFICER, ROLE_AUDITOR}))
+        c = get_ctx()
+        cur_mode, cur_llm = c.read_kill_switch()
+        res = evaluate_circuit_breakers(
+            c.conn,
+            c.db_lock,
+            kill_switch_path=c.kill_switch_path,
+            current_mode=cur_mode,
+            llm_triage_enabled=cur_llm,
+            window_minutes=max(1, min(window_minutes, 1440)),
+            apply_override=apply_override,
+        )
+        if res["applied"]:
+            c._runtime_override_mode = res["recommended_mode"]
+            c._runtime_override_llm = res["recommended_llm_triage_enabled"]
+            c.metrics.circuit_breaker_trips_total.labels(tier="p0_realtime_15m", new_mode=res["recommended_mode"]).inc()
+        return res
+
+    @app.post("/v1/platform/rules/evaluate-zen")
+    def evaluate_rules_via_zen(features: dict[str, Any], request: Request) -> dict[str, Any]:
+        """Evaluate active approved hard rules via open-source Rust-backed GoRules ZenEngine (MIT)."""
+        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}))
+        c = get_ctx()
+        adapter = ZenRuleEngineAdapter(c.read_rules())
+        hits = adapter.evaluate(features)
+        return {"engine": "gorules/zen (MIT)", "hits": hits, "n_hits": len(hits)}
+
+    @app.post("/v1/platform/outbox/dispatch")
+    def trigger_outbox_dispatch(request: Request, limit: int = 20) -> dict[str, Any]:
+        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_OFFICER}))
+        c = get_ctx()
+        return dispatch_pending_outbox(c.conn, c.db_lock, limit=max(1, min(limit, 100)))
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RiskGuard v5.0-Final · 风控决策与可审计工作台</title>
+  <link rel="stylesheet" href="/dashboard/styles.css" />
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <h1>RiskGuard v5.0-Final</h1>
+      <span>Feedzai BAF 开户反欺诈 · SR 26-2 (rev. SR 11-7) &amp; NIST AI RMF 1.0 · 本地原型（无 RBAC 勿暴露公网）</span>
+    </div>
+    <div class="header-badges" id="headerBadges">
+      <span class="pill">加载中...</span>
+    </div>
+  </header>
+
+  <nav id="mainNav">
+    <button class="active" data-tab="overview">总览 · 离线快照与实时统计</button>
+    <button data-tab="evaluate">在线试算 · 幂等 · 结构化研判</button>
+    <button data-tab="queue">审计队列与人工覆写</button>
+    <button data-tab="governance">候选规则审批与模型卡</button>
+  </nav>
+
+  <main>
+    <section id="tab-overview" class="tab active">
+      <div class="status-note">
+        <strong>口径分离声明：</strong>「离线基线快照」来自封存的 <strong>M7 单次盲测</strong>（<span id="m7Ts">—</span>）与评测批次，<strong>不是实时熔断</strong>；下方独立展示的「SQLite 实时运行统计」才随在线请求实时更新。
+      </div>
+      <div class="grid kpi-grid" id="kpiGrid"></div>
+
+      <div class="card mb">
+        <h2>在线 SQLite 网关实时统计<span class="muted right-slot" id="liveWindowLabel">滚动最近 500 笔</span></h2>
+        <div class="grid cb-grid" id="liveStatsGrid"></div>
+      </div>
+
+      <div class="card mb">
+        <h2>离线基线快照与门限对照（M7 盲测 / Harness，非实时告警）<span class="muted right-slot" id="dbCountLine"></span></h2>
+        <div class="grid cb-grid" id="offlineCbGrid"></div>
+      </div>
+
+      <div class="card mb" id="promptCmpCard"></div>
+
+      <div class="card mb" id="scenariosCard"></div>
+
+      <div class="grid charts-grid">
+        <div class="card chart-box">
+          <h2>图 1 · M7 模型对比与离线 Platt 校准</h2>
+          <img class="zoomable-chart" src="/reports/fig/fig1_m7_model_comparison.png" alt="M7 模型对比" />
+        </div>
+        <div class="card chart-box">
+          <h2>图 2 · Mondrian vs Marginal 共形覆盖率</h2>
+          <img class="zoomable-chart" src="/reports/fig/fig2_mondrian_vs_marginal.png" alt="Mondrian 覆盖率" />
+        </div>
+        <div class="card chart-box">
+          <h2>图 3 · M7 四档漏斗与 3×3 摩擦灵敏度矩阵</h2>
+          <img class="zoomable-chart" src="/reports/fig/fig3_m7_funnel_and_friction.png" alt="漏斗与摩擦矩阵" />
+        </div>
+        <div class="card chart-box">
+          <h2>图 4 · 公平性 FPR_Ratio 与无标签漂移监控</h2>
+          <img class="zoomable-chart" src="/reports/fig/fig4_fairness_and_drift.png" alt="公平性与漂移" />
+        </div>
+      </div>
+
+      <div class="card" id="counterfactualCard"></div>
+    </section>
+
+    <section id="tab-evaluate" class="tab">
+      <div class="grid two-col">
+        <div class="card">
+          <h2>实时申请评估<span class="mono-inline muted">POST /v1/risk/evaluate</span></h2>
+          <div class="btn-row" id="sampleBtns"><span class="muted">正在加载 M6 沙箱样本（已剔除 customer_age）...</span></div>
+          <label for="idemKey">Idempotency-Key（幂等键）</label>
+          <input id="idemKey" value="demo_ui_001" />
+          <label for="payloadJson">申请特征 JSON（仅真实 BAF 字段）</label>
+          <textarea id="payloadJson" class="mono" rows="15"></textarea>
+          <div class="btn-row">
+            <button class="btn primary" id="btnEvalNormal">提交评估 (200)</button>
+            <button class="btn" id="btnEvalReplay">同 Key 重放 (200 Replay)</button>
+            <button class="btn danger" id="btnEvalConflict">篡改特征测冲突 (409)</button>
+          </div>
+          <div class="muted">提示：重放验证 <code>X-Idempotent-Replay: true</code>；篡改特征将触发 <code>409 Conflict</code>。</div>
+          <div id="evalErr" class="error-banner"></div>
+        </div>
+
+        <div class="card">
+          <h2>结构化证据与只读研判<button class="btn warn right-slot" id="btnTriage" disabled>触发 Agent 研判 (openai-compatible-endpoint)</button></h2>
+          <div id="evalSummary" class="muted">尚未发起请求，请先点击左侧「提交评估」。</div>
+          <div id="triageErr" class="error-banner"></div>
+          <div id="evalEvidencePanel"></div>
+          <details>
+            <summary class="muted cursor-pointer mt-10">展开原始评估 / 研判 JSON（仅工程师排查）</summary>
+            <h3>评估响应原文</h3>
+            <pre id="evalRaw">{}</pre>
+            <h3>Triage 安全信封原文（拦截件已屏蔽违规 LLM 文本）</h3>
+            <pre id="triageRaw">{}</pre>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-queue" class="tab">
+      <div class="grid two-col">
+        <div class="card">
+          <h2>SQLite 不可变决策队列<button class="btn right-slot" id="btnRefreshCases">刷新</button></h2>
+          <div class="btn-row" id="queueFilters">
+            <button class="btn active-filter" data-filter="all">全部</button>
+            <button class="btn" data-filter="manual_review">manual_review</button>
+            <button class="btn" data-filter="reject">reject</button>
+            <button class="btn" data-filter="step_up_cap">step_up_cap</button>
+            <button class="btn" data-filter="fallback">FALLBACK</button>
+            <button class="btn" data-filter="unoverridden">待覆写</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>decision_id</th>
+                  <th>动作</th>
+                  <th>Challenger P</th>
+                  <th>集合</th>
+                  <th>PDO 分</th>
+                  <th>Triage</th>
+                  <th>覆写</th>
+                </tr>
+              </thead>
+              <tbody id="casesBody"></tbody>
+            </table>
+          </div>
+          <div id="queueDetail" class="mt-12"></div>
+        </div>
+
+        <div class="card">
+          <h2>Append-Only 人工覆写<span class="mono-inline muted">POST /v1/risk/overrides</span></h2>
+          <div class="status-note warn">数据库物理触发器硬锁：<code>human_overrides</code> 禁 UPDATE / DELETE；<code>policy_rev</code> 由服务端自动从原决策行继承（客户端不可伪造）。</div>
+          <label for="ovDecisionId">decision_id</label>
+          <input id="ovDecisionId" placeholder="点击左侧表格行填入" />
+          <label for="ovAction">新动作（new_action）</label>
+          <select id="ovAction">
+            <option value="approve">approve（放行）</option>
+            <option value="step_up_cap">step_up_cap（增信 + 限额折减）</option>
+            <option value="manual_review">manual_review（人工复核）</option>
+            <option value="reject">reject（拒绝）</option>
+          </select>
+          <label for="ovReviewer">复核员 ID（本地演示用，生产须接 SSO/RBAC）</label>
+          <input id="ovReviewer" value="analyst_demo_01" />
+          <label for="ovReason">覆写原因（reason）</label>
+          <input id="ovReason" value="人工核验补充材料后覆写" />
+          <div class="btn-row">
+            <button class="btn primary" id="btnSubmitOverride">追加覆写记录</button>
+          </div>
+          <div id="ovErr" class="error-banner"></div>
+          <pre id="ovRaw">{}</pre>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-governance" class="tab">
+      <div class="card mb">
+        <h2>跨案候选规则审批（M5 FN 浅层树 → M6 沙箱）<span class="muted right-slot" id="rcSource"></span></h2>
+        <div id="rcBanner" class="status-note hidden"></div>
+        <div class="inline-row mb-10">
+          <div>
+            <label for="rcDecidedBy">审批人 ID（本地演示，生产须接 RBAC）</label>
+            <input id="rcDecidedBy" value="risk_officer_01" />
+          </div>
+          <div>
+            <label for="rcReason">审批/驳回原因（必填）</label>
+            <input id="rcReason" value="M6 ΔFPR=+26.52% 过高，误杀面过大，永久驳回" />
+          </div>
+        </div>
+        <div class="btn-row hidden" id="rcImportRow">
+          <button class="btn primary" id="btnImportArchive">从只读归档导入主库（pending_human_approval）</button>
+        </div>
+        <div id="rcErr" class="error-banner"></div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>rule_id</th>
+                <th>来源/沙箱</th>
+                <th>ΔRecall (M6)</th>
+                <th>ΔFPR (M6)</th>
+                <th>Jaccard</th>
+                <th>状态（Refusal Safety）</th>
+                <th>条件 YAML</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody id="rcBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Model Card 指纹与边界声明<span class="mono-inline muted">SR 26-2 / NIST AI RMF 1.0</span></h2>
+        <dl class="kv" id="mcKv"></dl>
+        <h3>已知局限</h3>
+        <ul id="mcLimits"></ul>
+      </div>
+    </section>
+  </main>
+
+  <div class="modal" id="imgModal">
+    <img id="modalImg" src="" alt="图表放大预览" />
+  </div>
+
+  <script src="/dashboard/app.js"></script>
+</body>
+</html>

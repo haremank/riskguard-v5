@@ -1,0 +1,39 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets & local env
+.env
+.env.local
+*.key
+*.pem
+credentials*.json
+
+# Raw datasets & local DBs (never commit!)
+data/*.parquet
+data/*.csv
+data/*.zip
+data/*.gz
+data/baf_variants/
+data/ieee*/
+research/kaggle_refs/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Generated local artifacts / caches
+reports/*.png
+reports/*.json
+reports/artifacts/
+reports/kaggle_ieee_t4x2/catboost_info/
+*.pkl
+*.joblib
+!reports/.gitkeep
+tmp/
+.cache/

@@ -1,0 +1,65 @@
+dataset:
+  name: "Feedzai Bank Account Fraud (BAF) Base"
+  path: "data/Base.parquet"
+  target_col: "fraud_bool"
+  time_col: "month"
+  protected_attrs: ["customer_age"]
+  sensitive_socioecon_attrs: ["income", "employment_status"]
+  sentinel_neg_one_cols:
+    - "prev_address_months_count"
+    - "current_address_months_count"
+    - "bank_months_count"
+    - "session_length_in_minutes"
+    - "device_distinct_emails_8w"
+  negative_as_missing_cols:
+    - "intended_balcon_amount"
+  dp_negative_clamp_cols:
+    - "velocity_6h"
+  suspect_constant_cols:
+    - "device_fraud_count"
+
+splits:
+  train_months: [0, 1, 2, 3]          # Split A: fit WOE/LR/LGBM
+  val_platt_month: 4                  # Split B: early stopping + 2-param Platt scaling
+  conformal_attr_month: 5             # Split C: Mondrian (q0, q1) + FN attribution (assert n1 >= 500)
+  rule_select_lock_month: 6           # Split D: ONLY sandbox for rule selection & threshold locking
+  blind_oot_month: 7                  # Split E: SINGLE-RUN blind OOT test (never tune after viewing!)
+  min_m5_positives: 500
+
+scorecard_pdo:
+  library: "optbinning"               # Good/Bad convention (matches WOE = ln(Good%/Bad%))
+  base_score: 600
+  pdo: 50
+  base_odds_good_to_bad: 50.0
+  min_iv: 0.02
+  jeffreys_smoothing: 0.5
+  use_class_weight: false             # HARD RULE: unweighted LR preserves base odds calibration
+  assert_all_beta_negative: true      # HARD RULE: prevents risk-score sign inversion
+
+mondrian_conformal:
+  alpha_0: 0.05                       # Good class miscoverage budget
+  alpha_1: 0.10                       # Fraud class miscoverage budget (minority coverage >= 90%)
+  compare_marginal_alpha: 0.05        # Ablation vs standard marginal split CP
+
+thresholds:
+  cost_ratios_sweep: [5, 10, 20, 50]  # r = C_FN / C_FP (dimensionless, no fake APR)
+  review_capacities: [0.01, 0.02, 0.05] # Top K% human queue capacity budget
+  default_review_capacity: 0.02
+  r_reject: 5.0
+  min_precision_reject: 0.50
+  r_review: 20.0
+  r_step_up: 50.0
+  step_up_limit_multiplier: 0.5       # clamped by product_min_limit verified in Day 1 EDA
+
+friction_sensitivity_grid:
+  good_dropoff_rates: [0.10, 0.20, 0.30]
+  fraud_kyc_deterrence_rates: [0.00, 0.30, 0.60]
+
+cbpe_gates:
+  offline_max_ece: 0.015              # Checked ONLY on labeled M4/M6 (never on unlabeled M7!)
+  online_max_psi: 0.20
+  online_max_domain_auroc: 0.65
+
+fairness_thresholds:
+  age_split_threshold: 50
+  max_fpr_ratio: 1.25                 # Aligns with 4/5 disparate impact band (0.80 / 1.25)

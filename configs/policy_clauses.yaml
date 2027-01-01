@@ -1,0 +1,43 @@
+version: "policy-v1.0"
+description: "Deterministic reason-code-to-regulatory-principle registry (replaces toy self-written FTS5 RAG)"
+clauses:
+  - code: "RC_RULE_FOREIGN_VEL"
+    framework: "FATF Rec. 10 (CDD/EDD)"
+    principle: "跨境高风险场景增强尽职调查（EDD）"
+    reviewer_action: "核验跨境居住地/证件一致性与申请渠道来源，禁止自动通过"
+    user_facing_allowed: true
+  - code: "RC_RULE_DEVICE_MULTI_EMAIL"
+    framework: "Identity Verification Principle"
+    principle: "异常批量开户与设备复用风险核验（具体法条引用前须核对官方原文）"
+    reviewer_action: "触发 Step-Up 强身份核验，复核姓名与邮箱相似度"
+    user_facing_allowed: true
+  - code: "RC_RULE_DOB_EMAIL_BURST"
+    framework: "Identity Verification Principle"
+    principle: "同一出生日期关联多邮箱异常频次审核"
+    reviewer_action: "执行辅助身份核验并视策略施加 50% 额度上限折减"
+    user_facing_allowed: true
+  - code: "RC_SCORECARD_LOW_POINTS"
+    framework: "ECOA / Regulation B (Adverse Action Notice)"
+    principle: "不利行动通知须提供具体、主要且非歧视性的扣分原因"
+    reviewer_action: "展示得分贡献最低（Points_ij < 0）的 Top-3 非敏感业务因子"
+    user_facing_allowed: true
+  - code: "RC_SHAP_RISK_FACTOR"
+    framework: "ECOA / Regulation B + SR 26-2 (rev. of SR 11-7)"
+    principle: "可解释性归因（仅输出非受保护/非敏感业务因子，严禁输出年龄等受保护属性）"
+    reviewer_action: "结合 TreeSHAP Top-3 正贡献因子核查交易/申请真实性"
+    user_facing_allowed: true
+  - code: "RC_CONFORMAL_GRAY_ZONE"
+    framework: "Selective Prediction / Operational Safety"
+    principle: "Mondrian 预测集为 {0,1}，统计不确定度过高，交由增信或人工复核"
+    reviewer_action: "视灰区档位走 Step-Up KYC + Limit-Cap 或人工复核"
+    user_facing_allowed: false
+  - code: "RC_CONFORMAL_EMPTY_SET"
+    framework: "Defensive Invariant Fallback"
+    principle: "Mondrian 分位无交集空集保护分支（非 OOD 证明），强制人工兜底"
+    reviewer_action: "强制入人工复核队列，同步检查当期校准分位与 PSI 漂移"
+    user_facing_allowed: false
+  - code: "RC_FAIRNESS_MONITOR"
+    framework: "NIST AI RMF 1.0 + Disparate Impact (4/5 Rule)"
+    principle: "法定受保护属性 customer_age 跨群误杀率差异持续监控"
+    reviewer_action: "仅作治理监控指标；严禁把 customer_age / income / employment_status 写入面向用户拒因"
+    user_facing_allowed: false

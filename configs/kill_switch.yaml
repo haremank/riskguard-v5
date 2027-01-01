@@ -1,0 +1,22 @@
+mode: "normal"            # normal | champion_only | rules_only
+llm_triage_enabled: true
+
+circuit_breakers:
+  p0_realtime_15m:
+    max_p99_latency_ms: 200
+    max_5xx_error_rate: 0.005
+    max_auto_reject_spike_ratio: 2.0
+    min_sample_for_spike_check: 1000
+    max_conformal_empty_rate: 0.005
+    min_agent_verifier_pass_rate: 0.95
+    max_llm_fallback_rate: 0.20
+  p1_daily_24h:
+    max_queue_utilization_ratio: 1.20
+    consecutive_days_for_throttle: 2
+    psi_warn: 0.20
+    psi_freeze_challenger: 0.25
+    max_domain_classifier_auroc: 0.65
+    max_cbpe_fpr_relative_overshoot: 0.50
+  p2_monthly_mature_labels:
+    max_age_fpr_ratio: 1.25
+    max_challenger_recall_drop_pp: 5.0

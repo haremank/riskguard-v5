@@ -1,0 +1,72 @@
+services:
+  riskguard-api:
+    build: .
+    container_name: riskguard-api
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      RISKGUARD_AUTH_REQUIRED: "true"
+      RISKGUARD_JWT_ALGORITHM: "HS256"
+      RISKGUARD_JWT_SECRET: "${RISKGUARD_JWT_SECRET:?set RISKGUARD_JWT_SECRET in .env}"
+      RISKGUARD_SERVICE_API_KEY: "${RISKGUARD_SERVICE_API_KEY:?set RISKGUARD_SERVICE_API_KEY in .env}"
+      RISKGUARD_AUDIT_HMAC_KEY: "${RISKGUARD_AUDIT_HMAC_KEY:?set RISKGUARD_AUDIT_HMAC_KEY in .env}"
+      RISKGUARD_POLICY_PATH: "/app/reports/frozen_policy_m6_v2.json"
+      RISKGUARD_PG_DSN: "postgresql://riskguard:${POSTGRES_PASSWORD:-change-me-local}@postgres:5432/riskguard"
+      RISKGUARD_REDIS_URL: "redis://redis:6379/0"
+      RISKGUARD_WEBHOOK_URL: "${RISKGUARD_WEBHOOK_URL:-}"
+    volumes:
+      - ./reports:/app/reports
+      - ./data:/app/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: riskguard-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: riskguard
+      POSTGRES_USER: riskguard
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-change-me-local}"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./src/riskguard/pg_schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U riskguard -d riskguard"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: riskguard-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: riskguard-prometheus
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    depends_on:
+      - riskguard-api
+
+volumes:
+  pgdata:
+  redisdata:
+  promdata:

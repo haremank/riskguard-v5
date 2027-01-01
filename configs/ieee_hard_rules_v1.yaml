@@ -1,0 +1,26 @@
+version: "ieee-rules-v1.0"
+aggregation: "DENY_OVERRIDES"
+description: "IEEE-CIS Transaction Fraud hard/soft escalation rules executed via open-source GoRules ZenEngine (MIT)"
+rules:
+  - id: "RC_IEEE_BURST_HIGH_AMT"
+    priority: 10
+    depends_on: []
+    enabled: true
+    status: "approved"
+    action: "manual_review"
+    reason_code: "RC_IEEE_BURST_HIGH_AMT"
+    description: "Rapid repeat velocity (>=4 tx in 1h) paired with high transaction amount"
+    conditions:
+      uid_tx_cnt_1h_ge: 4
+      TransactionAmt_gt: 250.0
+  - id: "RC_IEEE_AMT_SPIKE"
+    priority: 20
+    depends_on: []
+    enabled: true
+    status: "approved"
+    action: "step_up_cap"
+    reason_code: "RC_IEEE_AMT_SPIKE"
+    description: "Transaction amount >= 5x historical UID mean"
+    conditions:
+      amt_to_uid_mean_ge: 5.0
+      TransactionAmt_gt: 100.0

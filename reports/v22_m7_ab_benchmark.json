@@ -1,0 +1,103 @@
+{
+  "generated_at": "2027-01-01T09:03:17.590989+00:00",
+  "git_sha": "d921e63e415193248cf4c1770eff42f039061eda",
+  "llm_mode": "mock",
+  "temporal_isolation": {
+    "train_months": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "tuning_grid_months": [
+      4,
+      5
+    ],
+    "dev_debug_month": 6,
+    "blind_eval_month": 7,
+    "m7_index_sha256": "db4d9a1c61227b1f89ccbea1b4d7a896db255941985c6d77566e98616364f0bf"
+  },
+  "honest_boundary": "Executed with deterministic mock Skeptic veto policy (--llm-mode mock). Reports exact y_m7 decision accuracy, IPW weighting, 95% Wilson CI, and exact binomial McNemar test.",
+  "m4_m5_cost_ratio_grid": {
+    "fn_fp_10_to_1": {
+      "threshold": 0.0796,
+      "recall": 0.3964,
+      "fpr": 0.0237,
+      "normalized_cost": 0.09342
+    },
+    "fn_fp_20_to_1": {
+      "threshold": 0.0547,
+      "recall": 0.5047,
+      "fpr": 0.0406,
+      "normalized_cost": 0.15493
+    },
+    "fn_fp_50_to_1": {
+      "threshold": 0.0149,
+      "recall": 0.7709,
+      "fpr": 0.1421,
+      "normalized_cost": 0.27326
+    },
+    "neyman_pearson_fpr_le_5pct": {
+      "threshold": 0.0473,
+      "recall": 0.5337,
+      "fpr": 0.0486
+    }
+  },
+  "m7_population_size": 96843,
+  "m7_population_fraud_rate": 0.014746,
+  "strata_sampling": {
+    "reject": {
+      "pop_n": 500,
+      "sample_n": 25,
+      "ipw_weight": 20.0
+    },
+    "manual_review": {
+      "pop_n": 1650,
+      "sample_n": 25,
+      "ipw_weight": 66.0
+    },
+    "step_up_cap": {
+      "pop_n": 24536,
+      "sample_n": 25,
+      "ipw_weight": 981.44
+    },
+    "approve": {
+      "pop_n": 70157,
+      "sample_n": 25,
+      "ipw_weight": 2806.28
+    }
+  },
+  "arm_a_linear_gateway": {
+    "n": 100,
+    "correct": 80,
+    "accuracy": 0.8,
+    "wilson_95_ci": [
+      0.7112,
+      0.8666
+    ],
+    "ipw_weighted_accuracy": 0.9959,
+    "latency_p50_ms": 0.289,
+    "latency_p95_ms": 0.836
+  },
+  "arm_b_gray_zone_loop": {
+    "n": 100,
+    "correct": 80,
+    "accuracy": 0.8,
+    "wilson_95_ci": [
+      0.7112,
+      0.8666
+    ],
+    "ipw_weighted_accuracy": 0.9959,
+    "latency_p50_ms": 9.877,
+    "latency_p95_ms": 16.745,
+    "gray_zone_cases_seen": 24,
+    "relaxation_vetoes_triggered": 6,
+    "fraud_cases_held_by_veto": 0
+  },
+  "mcnemar_exact": {
+    "arm_a_only_ok_b": 0,
+    "arm_b_only_ok_c": 0,
+    "n_discordant": 0,
+    "exact_p_value": 1.0
+  }
+}

@@ -1,0 +1,42 @@
+version: rules-v1.1
+aggregation: DENY_OVERRIDES
+description: 100% real BAF column pre-model hard rules with unique priorities and
+  acyclic dependencies (thresholds finalized on M0-M3/M6 only, never M7)
+rules:
+- id: RC_RULE_FOREIGN_VEL
+  priority: 10
+  depends_on: []
+  enabled: false
+  status: approved
+  action: reject
+  appeal_eligibility: HARD_REJECT_NO_APPEAL
+  reason_code: RC_RULE_FOREIGN_VEL
+  description: Cross-border application combined with extreme 6h/4w velocity spike
+  conditions:
+    foreign_request: 1
+    vel_spike_6h_4w_gt: 2.808
+- id: RC_RULE_DEVICE_MULTI_EMAIL
+  priority: 20
+  depends_on: []
+  enabled: true
+  status: approved
+  action: manual_review
+  appeal_eligibility: SOFT_REVIEW_APPEALABLE
+  reason_code: RC_RULE_DEVICE_MULTI_EMAIL
+  description: Multiple distinct emails on device in 8w paired with low name-email
+    similarity
+  conditions:
+    device_distinct_emails_8w_ge: 2
+    name_email_similarity_lt: 0.2413
+- id: RC_RULE_DOB_EMAIL_BURST
+  priority: 30
+  depends_on: []
+  enabled: false
+  status: approved
+  action: step_up_cap
+  appeal_eligibility: SOFT_REVIEW_APPEALABLE
+  reason_code: RC_RULE_DOB_EMAIL_BURST
+  description: High DOB distinct email burst paired with free email domain
+  conditions:
+    date_of_birth_distinct_emails_4w_ge: 23
+    email_is_free: 1
