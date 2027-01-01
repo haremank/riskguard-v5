@@ -152,6 +152,9 @@ def simulate_censored_delayed_aci(
     cal_y = list(np.asarray(init_y_cal, dtype=np.int64).tolist())
     cal_p = list(np.asarray(init_p_cal, dtype=np.float64).tolist())
     cal_amt = list(np.asarray(init_amt_cal, dtype=np.float64).tolist())
+    _init_y_arr = np.asarray(cal_y, dtype=np.int64)
+    _init_a_arr = np.maximum(np.nan_to_num(np.asarray(cal_amt, dtype=np.float64), nan=0.0), 0.0)
+    init_fraud_dollar_share = max(float(np.sum(_init_a_arr[_init_y_arr == 1])) / max(float(np.sum(_init_a_arr)), 1e-6), 1e-6)
     max_cal = max(5000, len(cal_y))
 
     # Queue of (arrive_batch, y_obs, p_obs, amt_obs) ONLY for approved (uncensored) events!
@@ -176,10 +179,14 @@ def simulate_censored_delayed_aci(
                 cal_y = cal_y[-max_cal:]
                 cal_p = cal_p[-max_cal:]
                 cal_amt = cal_amt[-max_cal:]
-            # Weighted observed error update (prevents noisy swings on tiny positive counts)
+            # Compare observed batch fraud-dollar leakage ratio against the *baseline expected fraud dollar pool*
+            # (calibrated from initial matured pool fraud-rate * GMV), NOT total approved GMV!
+            # Prevents the unit-mismatch bug where sum(fraud)/sum(all_GMV) ~= 0.005 << alpha relaxes tau_t!
             m_pos = int((my == 1).sum())
             if m_pos > 0:
-                obs_leak_share = float(np.sum(ma[my == 1])) / max(float(np.sum(ma)), 1e-6)
+                leaked_fraud_obs = float(np.sum(ma[my == 1]))
+                est_total_fraud_amt = max(leaked_fraud_obs, float(np.sum(ma)) * init_fraud_dollar_share)
+                obs_leak_share = leaked_fraud_obs / max(est_total_fraud_amt, 1e-6)
                 err_w = min(1.0, m_pos / 5.0)
                 alpha_t = float(np.clip(alpha_t + gamma * err_w * (budget_alpha - obs_leak_share), 0.01, 0.40))
 
@@ -215,6 +222,7 @@ def simulate_censored_delayed_aci(
         "mean_lag_batches": mean_lag_batches,
         "overall_dollar_leakage_rate": round(tot_leaked / max(tot_fraud, 1e-6), 6),
         "overall_budget_satisfied": bool(tot_leaked / max(tot_fraud, 1e-6) <= budget_alpha),
+        "overall_auto_approve_rate": round(float(np.mean([h["auto_approve_rate"] for h in history])), 6) if history else 0.0,
         "censored_fraud_events_unobserved": censored_pos,
         "final_alpha_t": round(alpha_t, 5),
         "batches": history,

@@ -99,6 +99,7 @@ def bench_ulb_dollar_crc() -> dict[str, Any]:
         "censored_delayed_aci_sb_bl": {
             "budget_alpha": aci_sim["budget_alpha"],
             "overall_dollar_leakage_rate": aci_sim["overall_dollar_leakage_rate"],
+            "overall_auto_approve_rate": aci_sim["overall_auto_approve_rate"],
             "overall_budget_satisfied": aci_sim["overall_budget_satisfied"],
             "censored_fraud_events_unobserved": aci_sim["censored_fraud_events_unobserved"],
             "final_alpha_t": aci_sim["final_alpha_t"],
@@ -272,6 +273,7 @@ def bench_ieee_v7_drift_pruned_and_1hop() -> dict[str, Any]:
         "censored_delayed_aci_m5": {
             "budget_alpha": aci_sim["budget_alpha"],
             "overall_dollar_leakage_rate": aci_sim["overall_dollar_leakage_rate"],
+            "overall_auto_approve_rate": aci_sim["overall_auto_approve_rate"],
             "overall_budget_satisfied": aci_sim["overall_budget_satisfied"],
             "censored_fraud_events_unobserved": aci_sim["censored_fraud_events_unobserved"],
             "final_alpha_t": aci_sim["final_alpha_t"],

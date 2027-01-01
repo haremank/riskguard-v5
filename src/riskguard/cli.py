@@ -299,11 +299,20 @@ def _cmd_serve(args: argparse.Namespace) -> int:
 
         mpath = pathlib.Path(args.artifact_manifest)
         sibling_model = mpath.parent / "lgbm_booster.txt"
-        verify_artifact_manifest(
+        sibling_state = mpath.parent / "feature_state.json"
+        if not sibling_model.exists():
+            raise FileNotFoundError(f"ARTIFACT_MODEL_MISSING: {sibling_model}")
+        if not sibling_state.exists():
+            raise FileNotFoundError(f"ARTIFACT_STATE_MISSING: {sibling_state}")
+        art = verify_artifact_manifest(
             mpath,
             expected_dataset_manifest=m,
-            model_file_path=sibling_model if sibling_model.exists() else None,
+            model_file_path=sibling_model,
         )
+        from riskguard.data.adapter import sha256_file_hex
+
+        if sha256_file_hex(sibling_state) != art.state_sha256:
+            raise ValueError(f"ARTIFACT_STATE_SHA_MISMATCH: {sibling_state}")
     uvicorn.run("riskguard.gateway.api:app", host=args.host, port=args.port)
     return EXIT_OK
 

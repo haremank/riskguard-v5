@@ -70,7 +70,10 @@ class KairosExperimentSandbox:
         proposal: AgentExperimentProposal,
         eval_fn: Callable[[AgentExperimentProposal], dict[str, float]],
     ) -> ExperimentVerdict:
-        if proposal.touches_blind_split:
+        # Defense-in-depth beyond self-declared bool: reject blind/M7/holdout keywords in metadata.
+        blob = f"{proposal.proposal_id} {proposal.hypothesis} {proposal.feature_or_rule_summary}".lower()
+        has_blind_token = any(tok in blob for tok in ("blind_holdout", "m7_blind", "m7_test", "blind_test"))
+        if proposal.touches_blind_split or has_blind_token:
             return self._record(
                 proposal,
                 ExperimentVerdict(
@@ -85,7 +88,13 @@ class KairosExperimentSandbox:
                 ),
             )
         self.used_experiments += 1
-        metrics = eval_fn(proposal)
+        try:
+            metrics = eval_fn(proposal)
+        except Exception as exc:  # noqa: BLE001 — record failed sandbox runs cleanly in OTel
+            return self._record(
+                proposal,
+                ExperimentVerdict(proposal.proposal_id, "rejected_no_gain", None, None, f"EVAL_ERROR:{type(exc).__name__}"),
+            )
         pr = float(metrics.get("pr_auc", float("nan")))
         roc = float(metrics.get("roc_auc", float("nan")))
         if not (math.isfinite(pr) and math.isfinite(roc)):
@@ -134,8 +143,21 @@ def compute_dual_signal_agent_drift(
     tv_warn: float = 0.15,
 ) -> dict[str, Any]:
     """Dual-signal Agent drift monitor (2026-11 ACM Control-Plane): confidence PSI + action-mix TV distance."""
-    bc = np.clip(np.asarray(baseline_confidences, dtype=np.float64), 0.0, 1.0)
-    cc = np.clip(np.asarray(current_confidences, dtype=np.float64), 0.0, 1.0)
+    bc_raw = np.asarray(baseline_confidences, dtype=np.float64)
+    cc_raw = np.asarray(current_confidences, dtype=np.float64)
+    bc = bc_raw[np.isfinite(bc_raw)]
+    cc = cc_raw[np.isfinite(cc_raw)]
+    if bc.size == 0 or cc.size == 0 or len(baseline_actions) == 0 or len(current_actions) == 0:
+        return {
+            "confidence_psi": None,
+            "action_tv_distance": None,
+            "psi_warn_threshold": psi_warn,
+            "tv_warn_threshold": tv_warn,
+            "drift_alert": True,
+            "recommendation": "INSUFFICIENT_DATA",
+        }
+    bc = np.clip(bc, 0.0, 1.0)
+    cc = np.clip(cc, 0.0, 1.0)
     edges = np.linspace(0.0, 1.0, n_bins + 1)
     eps = 1e-4
 

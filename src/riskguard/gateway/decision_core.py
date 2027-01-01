@@ -122,14 +122,15 @@ def _rule_expired(rule: dict[str, Any], now_utc: datetime) -> bool:
             dt = dt.replace(tzinfo=UTC)
         return now_utc > dt
     except ValueError:
-        return False
+        # Fail-Closed on malformed expires_at TTL: treat invalid TTL as expired so temporary rules cannot stay live forever.
+        return True
 
 
 def _in_canary_bucket(rule_id: str, features: dict[str, Any], traffic_pct: float) -> bool:
+    if not math.isfinite(traffic_pct) or traffic_pct <= 0.0:
+        return False
     if traffic_pct >= 100.0:
         return True
-    if traffic_pct <= 0.0:
-        return False
     key = str(features.get("entity_id") or features.get("idempotency_key") or features.get("TransactionID") or "")
     h = hashlib.sha256(f"{rule_id}:{key}".encode()).digest()
     bucket = int.from_bytes(h[:4], "big") % 10000
@@ -179,7 +180,9 @@ def evaluate_hard_rules(
             continue
         if all(_match_condition(features, k, v) for k, v in conds.items()):
             hits.append(rule)
-            matched_ids.add(str(rule["id"]))
+            # Shadow rules MUST NEVER satisfy downstream enforce rules' depends_on chain!
+            if mode != "shadow":
+                matched_ids.add(str(rule["id"]))
     return hits, rule_version, rule_sha
 
 

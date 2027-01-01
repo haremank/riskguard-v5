@@ -173,23 +173,41 @@ def run_cross_fitted_dr_ope(
     folds = rng.integers(0, n_folds, size=n)
 
     for k in range(n_folds):
-        tr = (folds != k) & obs_mask
+        tr_all = folds != k
         va = folds == k
+        # Propensity e(a|x) is ALWAYS observed even when outcome r is censored!
         lr_e = LogisticRegression(solver="lbfgs")
-        lr_e.fit(feat[tr], a[tr])
+        lr_e.fit(feat[tr_all], a[tr_all])
         e_oof[va] = lr_e.predict_proba(feat[va])[:, 1]
-        m0 = tr & (a == 0)
-        m1 = tr & (a == 1)
-        mu0_oof[va] = float(np.mean(r_obs[m0])) if m0.any() else 0.0
-        mu1_oof[va] = float(np.mean(r_obs[m1])) if m1.any() else 0.0
+        # Outcome models mu0(x), mu1(x) depend on risk score p (NOT collapsed global scalar mean!)
+        # and train strictly on uncensored observed rows.
+        from sklearn.linear_model import Ridge
+
+        m0 = tr_all & obs_mask & (a == 0)
+        m1 = tr_all & obs_mask & (a == 1)
+        if m0.sum() >= 5:
+            reg0 = Ridge(alpha=1.0).fit(np.column_stack([p[m0], feat[m0].ravel()]), r_obs[m0])
+            mu0_oof[va] = reg0.predict(np.column_stack([p[va], feat[va].ravel()]))
+        if m1.sum() >= 5:
+            reg1 = Ridge(alpha=1.0).fit(np.column_stack([p[m1], feat[m1].ravel()]), r_obs[m1])
+            mu1_oof[va] = reg1.predict(np.column_stack([p[va], feat[va].ravel()]))
 
     # Target policy: escalate top risk band (p >= 0.04)
+    # Evaluate strictly on OBSERVED rows when censor_rejected=True (NO peeking at censored labels!).
     pi_target = (p >= 0.04).astype(np.int64)
+    eval_mask = obs_mask if censor_rejected else np.ones(n, dtype=bool)
     res = evaluate_policy_ips_dr(
-        p, a, r_obs, e_oof, pi_target,
-        mu0_hat=mu0_oof, mu1_hat=mu1_oof,
-        true_r0=sim["r0_true"], true_r1=sim["r1_true"],
+        p[eval_mask], a[eval_mask], r_obs[eval_mask], e_oof[eval_mask], pi_target[eval_mask],
+        mu0_hat=mu0_oof[eval_mask], mu1_hat=mu1_oof[eval_mask],
+        true_r0=None, true_r1=None,
     )
+    res["oracle_value"] = round(float(np.mean(np.where(pi_target == 1, sim["r1_true"], sim["r0_true"]))), 5)
+    res["dr_bias"] = round(res["dr"] - res["oracle_value"], 5)
+    res["ips_bias"] = round(res["ips"] - res["oracle_value"], 5)
+    res["dm_bias"] = round(res["dm"] - res["oracle_value"], 5)
+    denom = max(abs(res["oracle_value"]), 1e-6)
+    res["dr_rel_bias_pct"] = round(abs(res["dr_bias"]) / denom * 100.0, 3)
+    res["ips_rel_bias_pct"] = round(abs(res["ips_bias"]) / denom * 100.0, 3)
     res["cross_fitted_folds"] = n_folds
     res["censor_rejected"] = censor_rejected
     res["unobserved_pct"] = round(float(1.0 - obs_mask.mean()) * 100.0, 2)

@@ -77,7 +77,9 @@ def _sanitize_value(val: Any, depth: int) -> Any:
         return "[REDACTED_MAX_DEPTH]"
     if isinstance(val, str):
         return _scrub_string_value(val)
-    if isinstance(val, (bool, int, float)) or val is None:
+    if isinstance(val, float):
+        return val if __import__("math").isfinite(val) else "[NON_FINITE]"
+    if isinstance(val, (bool, int)) or val is None:
         return val
     if isinstance(val, dict):
         return _sanitize_attributes(val, depth=depth + 1)
@@ -135,7 +137,7 @@ class JsonlGenAISpanEmitter:
             "attributes": _sanitize_attributes(attributes or {}),
         }
         self.sink_path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(span, ensure_ascii=True, separators=(",", ":")) + "\n"
+        line = json.dumps(span, ensure_ascii=True, separators=(",", ":"), allow_nan=False) + "\n"
         with _WRITE_LOCK, self.sink_path.open("a", encoding="utf-8", newline="\n") as fh:
             fh.write(line)
         return span

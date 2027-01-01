@@ -1,39 +1,39 @@
 {
-  "generated_at": "2027-01-01T15:34:47.705603+00:00",
+  "generated_at": "2027-01-01T15:50:26.316924+00:00",
   "version": "v7.0",
   "m7_touched": false,
   "baf_m6_cross_fitted_drope": {
     "data_split": "BAF_M6_SANDBOX_ONLY",
     "uncensored": {
-      "dm": 0.80438,
+      "dm": 0.79507,
       "ips": 0.79765,
       "ips_se": 0.00694,
       "snips": 0.75811,
-      "dr": 0.77257,
-      "dr_se": 0.00694,
+      "dr": 0.79212,
+      "dr_se": 0.00688,
       "oracle_value": 0.79384,
-      "dm_bias": 0.01054,
+      "dr_bias": -0.00172,
       "ips_bias": 0.00381,
-      "dr_bias": -0.02127,
-      "dr_rel_bias_pct": 2.679,
+      "dm_bias": 0.00123,
+      "dr_rel_bias_pct": 0.217,
       "ips_rel_bias_pct": 0.48,
       "cross_fitted_folds": 5,
       "censor_rejected": false,
       "unobserved_pct": 0.0
     },
     "censored_40pct": {
-      "dm": 0.81798,
-      "ips": 0.79682,
-      "ips_se": 0.00698,
-      "snips": 0.75603,
-      "dr": 0.76448,
-      "dr_se": 0.00699,
+      "dm": 0.82293,
+      "ips": 0.84378,
+      "ips_se": 0.00643,
+      "snips": 0.80402,
+      "dr": 0.82512,
+      "dr_se": 0.00639,
       "oracle_value": 0.79384,
-      "dm_bias": 0.02415,
-      "ips_bias": 0.00298,
-      "dr_bias": -0.02935,
-      "dr_rel_bias_pct": 3.698,
-      "ips_rel_bias_pct": 0.375,
+      "dr_bias": 0.03128,
+      "ips_bias": 0.04994,
+      "dm_bias": 0.02909,
+      "dr_rel_bias_pct": 3.94,
+      "ips_rel_bias_pct": 6.291,
       "cross_fitted_folds": 5,
       "censor_rejected": true,
       "unobserved_pct": 0.28
@@ -79,6 +79,7 @@
     "censored_delayed_aci_sb_bl": {
       "budget_alpha": 0.15,
       "overall_dollar_leakage_rate": 0.0,
+      "overall_auto_approve_rate": 0.0,
       "overall_budget_satisfied": true,
       "censored_fraud_events_unobserved": 52,
       "final_alpha_t": 0.15
@@ -91,7 +92,7 @@
     "dropped_drift_features": [
       "D3_anchor_day"
     ],
-    "hop1_build_sec": 1.38,
+    "hop1_build_sec": 1.36,
     "best_iteration": 1003,
     "oot_m5_metrics": {
       "roc_auc": 0.895152,
@@ -138,11 +139,12 @@
     },
     "censored_delayed_aci_m5": {
       "budget_alpha": 0.15,
-      "overall_dollar_leakage_rate": 0.151884,
-      "overall_budget_satisfied": false,
-      "censored_fraud_events_unobserved": 2657,
-      "final_alpha_t": 0.19908
+      "overall_dollar_leakage_rate": 0.119763,
+      "overall_auto_approve_rate": 0.680525,
+      "overall_budget_satisfied": true,
+      "censored_fraud_events_unobserved": 2730,
+      "final_alpha_t": 0.12875
     },
-    "runtime_sec": 131.96
+    "runtime_sec": 120.46
   }
 }

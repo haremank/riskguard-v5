@@ -72,6 +72,18 @@ def test_a1_a2_shadow_canary_depends_on_ttl_and_constraint_downgrade() -> None:
     assert d1.hard_rule_hits == []
     assert d1.shadow_rule_hits == ["R_SHADOW"]
 
+    # Shadow rule hit MUST NOT satisfy downstream enforce rule's depends_on!
+    rules_sh_dep = {
+        "version": "rules-v7-sd",
+        "rules": [
+            {"id": "R_SH", "priority": 1, "status": "approved", "enabled": True, "mode": "shadow", "action": "step_up_cap", "conditions": {"x_gt": 0}},
+            {"id": "R_ENF", "priority": 2, "status": "approved", "enabled": True, "depends_on": ["R_SH"], "action": "reject", "conditions": {"x_gt": 0}},
+            {"id": "R_BAD_TTL", "priority": 3, "status": "approved", "enabled": True, "expires_at": "not-a-date", "action": "reject", "conditions": {"x_gt": 0}},
+        ],
+    }
+    ds = decide_single(features={"x": 5}, champion_prob=0.01, challenger_prob=0.01, rule_config=rules_sh_dep, policy=_base_policy())
+    assert ds.action == "approve" and ds.hard_rule_hits == [] and ds.shadow_rule_hits == ["R_SH"]
+
     d2 = decide_single(features={"x": 5, "y": 5, "z": 1}, champion_prob=0.01, challenger_prob=0.01, rule_config=rules, policy=_base_policy())
     assert d2.action == "manual_review"
     assert d2.hard_rule_hits == ["R_BASE", "R_DEP"]
@@ -248,6 +260,9 @@ def test_c3_kairos_lite_sandbox_and_dual_signal_drift(tmp_path: pathlib.Path) ->
         ["approve"] * 20 + ["reject"] * 80,
     )
     assert d["drift_alert"] is True and d["confidence_psi"] > 0.20
+
+    d_empty = compute_dual_signal_agent_drift(np.array([np.nan]), np.array([0.5]), ["approve"], ["approve"])
+    assert d_empty["drift_alert"] is True and d_empty["recommendation"] == "INSUFFICIENT_DATA"
 
 
 def test_c4_origination_counteroffer_haircut_and_adverse_fallback() -> None:
