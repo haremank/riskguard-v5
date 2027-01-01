@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""Zero-heavy-infra doc <-> script <-> ADR sync check for RiskGuard v5.0 CI."""
+from __future__ import annotations
+
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+REQUIRED_PATHS = [
+    "scripts/publish_audit.py",
+    "scripts/check_doc_script_sync.py",
+    "src/riskguard/governance/plot_reports.py",
+    "src/riskguard/governance/ab_eval_m7.py",
+    "src/riskguard/agents/gray_zone_loop.py",
+    "docs/adr/ADR-001-no-llm-on-realtime-gateway.md",
+    "docs/adr/ADR-002-cost-ratio-grid-and-delayed-labels.md",
+    "docs/adr/ADR-003-sqlite-wal-lease-and-single-writer.md",
+    "docs/adr/ADR-004-ui-svg-vs-echarts-and-no-dbos.md",
+]
+
+REQUIRED_REPORT_META = ("generated_at", "git_sha", "llm_mode")
+
+
+def main() -> int:
+    errors: list[str] = []
+
+    for rel in REQUIRED_PATHS:
+        if not (ROOT / rel).exists():
+            errors.append(f"MISSING_REQUIRED: {rel}")
+
+    readme = ROOT / "README.md"
+    if readme.exists():
+        txt = readme.read_text(encoding="utf-8")
+        for m in re.finditer(r"\]\((docs/[^)#]+|scripts/[^)#]+|src/[^)#]+)\)", txt):
+            target = m.group(1)
+            if not (ROOT / target).exists():
+                errors.append(f"BROKEN_README_LINK: {target}")
+
+    ab_json = ROOT / "reports" / "v22_m7_ab_benchmark.json"
+    if ab_json.exists():
+        data = json.loads(ab_json.read_text(encoding="utf-8"))
+        for k in REQUIRED_REPORT_META:
+            if not data.get(k):
+                errors.append(f"MISSING_AB_META: {k} in reports/v22_m7_ab_benchmark.json")
+
+    if errors:
+        print("DOC_SCRIPT_SYNC=FAIL")
+        for e in errors:
+            print(" ", e)
+        return 1
+    print(f"DOC_SCRIPT_SYNC=PASS checked={len(REQUIRED_PATHS)}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -218,7 +218,7 @@ def test_fastapi_idempotency_409_kill_switch_redaction_override_and_replay(tmp_p
     # Append-only override works and persists
     r_ov = client.post(
         "/v1/risk/overrides",
-        json={"decision_id": b1["decision_id"], "new_action": "reject", "reviewer_id": "rev1", "reason": "manual escalation"},
+        json={"decision_id": b1["decision_id"], "new_action": "reject", "reviewer_id": "rev1", "reason_code": "CONFIRMED_FRAUD", "reason": "manual escalation"},
     )
     assert r_ov.status_code == 200 and r_ov.json()["append_only"] is True
 

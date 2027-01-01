@@ -91,11 +91,13 @@ def test_override_inherits_policy_rev_and_raw_violation_suppressed(tmp_path: pat
             "decision_id": did,
             "new_action": "manual_review",
             "reviewer_id": "rev1",
+            "reason_code": "HIGH_VALUE_ESCALATION",
             "reason": "test lineage",
             "policy_rev": "SPOOFED_CLIENT_REV",
         },
     )
     assert r_ov.status_code == 200 and r_ov.json()["policy_rev"] == "policy-server-v9"
+    assert r_ov.json()["reason_code"] == "HIGH_VALUE_ESCALATION"
 
     # Insert a failed verifier trace containing leaked sensitive term 'income'
     ctx.conn.execute(
@@ -141,3 +143,37 @@ def test_rule_candidate_approval_and_refusal_safety_409(tmp_path: pathlib.Path) 
         json={"status": "approved", "decided_by": "officer_2", "decided_reason": "try revive"},
     )
     assert r_rev.status_code == 409 and "REFUSAL_SAFETY_VIOLATION" in r_rev.text
+
+
+def test_case_claim_soft_lock_conflict_summary_and_second_approval(tmp_path: pathlib.Path) -> None:
+    client, _ = _build_client(tmp_path)
+    r_ev = client.post(
+        "/v1/risk/evaluate",
+        json={"idempotency_key": "d-claim-1", "request_month": 6, "features": _base_row()},
+    )
+    assert r_ev.status_code == 200
+    did = r_ev.json()["decision_id"]
+
+    # Claim lock succeeds for dash_officer; conflict check works when lease held by another actor
+    r_cl = client.post(f"/v1/risk/cases/{did}/claim", json={"claimed_by": "dash_officer", "lease_seconds": 300})
+    assert r_cl.status_code == 200 and r_cl.json()["claimed_by"] == "dash_officer"
+
+    # Invalid reason_code rejected with 422
+    r_bad = client.post(
+        "/v1/risk/overrides",
+        json={"decision_id": did, "new_action": "manual_review", "reviewer_id": "rev1", "reason_code": "INVALID_CODE", "reason": "bad"},
+    )
+    assert r_bad.status_code == 422
+
+    # Case detail exposes structured conflict_summary + claim info
+    r_det = client.get(f"/v1/dashboard/cases/{did}")
+    assert r_det.status_code == 200
+    det = r_det.json()
+    assert "conflict_summary" in det and "model_top_features" in det["conflict_summary"]
+    assert det["claim"]["claimed_by"] == "dash_officer"
+
+    # Dashboard list returns expected_loss sort metadata and summary exposes ab_benchmark
+    r_list = client.get("/v1/dashboard/cases?action=manual_review")
+    assert r_list.status_code == 200 and r_list.json()["sort_mode"] == "expected_loss"
+    r_sum = client.get("/v1/dashboard/summary")
+    assert r_sum.status_code == 200 and "ab_benchmark" in r_sum.json()

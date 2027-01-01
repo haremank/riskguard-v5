@@ -249,7 +249,7 @@ def test_f01_auth_rbac_f06_override_f07_hmac_f10_replay_f12_metrics(
     assert r_hr.status_code == 200 and r_hr.json()["appeal_eligibility"] == "HARD_REJECT_NO_APPEAL"
     r_ovr_hr = client.post(
         "/v1/risk/overrides",
-        json={"decision_id": r_hr.json()["decision_id"], "new_action": "approve", "reviewer_id": "spoof", "reason": "try"},
+        json={"decision_id": r_hr.json()["decision_id"], "new_action": "approve", "reviewer_id": "spoof", "reason_code": "POLICY_EXCEPTION", "reason": "try"},
         headers={"Authorization": f"Bearer {analyst_tok}"},
     )
     assert r_ovr_hr.status_code == 409
@@ -258,13 +258,13 @@ def test_f01_auth_rbac_f06_override_f07_hmac_f10_replay_f12_metrics(
     did = b1["decision_id"]
     o1 = client.post(
         "/v1/risk/overrides",
-        json={"decision_id": did, "new_action": "step_up_cap", "reviewer_id": "spoofed", "reason": "step1"},
+        json={"decision_id": did, "new_action": "step_up_cap", "reviewer_id": "spoofed", "reason_code": "HIGH_VALUE_ESCALATION", "reason": "step1"},
         headers={"Authorization": f"Bearer {analyst_tok}"},
     )
     assert o1.status_code == 200 and o1.json()["reviewer_id"] == "alice_analyst"
     o2 = client.post(
         "/v1/risk/overrides",
-        json={"decision_id": did, "new_action": "approve", "reviewer_id": "spoofed", "reason": "step2"},
+        json={"decision_id": did, "new_action": "approve", "reviewer_id": "spoofed", "reason_code": "VERIFIED_DOCS", "reason": "step2"},
         headers={"Authorization": f"Bearer {officer_tok}"},
     )
     assert o2.status_code == 200 and o2.json()["old_action"] == "step_up_cap" and o2.json()["reviewer_id"] == "bob_officer"

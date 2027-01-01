@@ -139,7 +139,7 @@ def test_loopback_origin_csrf_guard(tmp_path: pathlib.Path) -> None:
     r_evil = client.post(
         "/v1/risk/overrides",
         headers={"Origin": "https://evil.example"},
-        json={"decision_id": "d1", "new_action": "approve", "reviewer_id": "x", "reason": "csrf"},
+        json={"decision_id": "d1", "new_action": "approve", "reviewer_id": "x", "reason_code": "VERIFIED_DOCS", "reason": "csrf"},
     )
     assert r_evil.status_code == 403 and "CSRF_ORIGIN_BLOCKED" in r_evil.text
 
@@ -147,6 +147,6 @@ def test_loopback_origin_csrf_guard(tmp_path: pathlib.Path) -> None:
     r_ok = client.post(
         "/v1/risk/overrides",
         headers={"Origin": "http://127.0.0.1:8000"},
-        json={"decision_id": "d1", "new_action": "approve", "reviewer_id": "x", "reason": "local"},
+        json={"decision_id": "d1", "new_action": "approve", "reviewer_id": "x", "reason_code": "VERIFIED_DOCS", "reason": "local"},
     )
     assert r_ok.status_code == 404

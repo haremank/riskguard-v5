@@ -5,12 +5,14 @@ import json
 import pathlib
 import sqlite3
 import threading
+import time
 from typing import Any
 
 import polars as pl
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 
+from riskguard.agents.gray_zone_loop import build_conflict_summary
 from riskguard.agents.tools_readonly import tool_get_model_attributions
 from riskguard.config import REPO_ROOT, load_yaml
 from riskguard.data.shared_features import PROTECTED_ATTRS, extract_features_and_label
@@ -213,6 +215,7 @@ def create_dashboard_router() -> APIRouter:
         cf = _read_json_cached(rep / "label_lag_counterfactual.json")
         mc = _read_json_cached(rep / "model_card.json")
         policy_v2 = _read_json_cached(rep / "policy_v2_m6_audit.json")
+        ab_bench = _read_json_cached(rep / "v22_m7_ab_benchmark.json")
         stab_ablation = _read_json_cached(rep / "kaggle_stability_ablation_m6.json")
         baf_var1 = _read_json_cached(rep / "baf_variant1_stress_m6.json")
         ieee_rep = _read_json_cached(rep / "ieee_cis_stage2_report.json")
@@ -224,6 +227,7 @@ def create_dashboard_router() -> APIRouter:
             "live_runtime_stats": live,
             "offline_baselines": _build_offline_baselines(m7, active_harness),
             "m7": m7,
+            "ab_benchmark": ab_bench,
             "harness": active_harness,
             "harness_comparison": {"v1": h_v1, "v2": h_v2},
             "counterfactual": cf,
@@ -250,6 +254,7 @@ def create_dashboard_router() -> APIRouter:
         action: str | None = None,
         only_fallback: bool = False,
         only_unoverridden: bool = False,
+        sort_by: str = "default",
     ) -> dict[str, Any]:
         ctx = _get_ctx(request)
         safe_lim = max(1, min(limit, 100))
@@ -263,6 +268,13 @@ def create_dashboard_router() -> APIRouter:
         if only_unoverridden:
             clauses.append("COALESCE(oc.override_count, 0) = 0")
         where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        use_el_sort = (sort_by == "expected_loss") or (sort_by == "default" and action == "manual_review")
+        order_sql = (
+            "ORDER BY (COALESCE(d.challenger_prob, 0.0) * COALESCE(d.effective_limit, d.amount_proxy, 0.0)) DESC, d.created_at DESC"
+            if use_el_sort
+            else "ORDER BY d.created_at DESC"
+        )
+        now_ts = time.time()
         params.append(safe_lim)
 
         sql = f"""
@@ -273,24 +285,29 @@ def create_dashboard_router() -> APIRouter:
                 WHERE decision_id IS NOT NULL
             ),
             ovr_counts AS (
-                SELECT decision_id, COUNT(*) AS override_count
+                SELECT decision_id, COUNT(*) AS override_count,
+                       MAX(pending_second_approval) AS has_pending_second
                 FROM human_overrides
                 GROUP BY decision_id
             )
             SELECT d.decision_id, d.idempotency_key, d.request_month, d.policy_version,
                    d.champion_score, d.challenger_prob, d.conformal_set, d.action,
-                   d.limit_multiplier, d.reason_codes_json, d.kill_switch_mode, d.latency_ms,
-                   d.created_at,
+                   d.limit_multiplier, d.effective_limit, d.amount_proxy,
+                   d.reason_codes_json, d.kill_switch_mode, d.latency_ms, d.created_at,
+                   (COALESCE(d.challenger_prob, 0.0) * COALESCE(d.effective_limit, d.amount_proxy, 0.0)) AS expected_loss_proxy,
                    COALESCE(oc.override_count, 0) AS override_count,
+                   COALESCE(oc.has_pending_second, 0) AS has_pending_second_approval,
+                   cc.claimed_by, cc.lease_expires_at AS claim_lease_expires_at,
                    lt.verifier_passed AS last_verifier_passed,
                    lt.fallback_used AS last_fallback_used,
                    lt.aida_triggered AS last_aida_triggered,
                    lt.gen_ai_model AS last_model
             FROM decisions d
             LEFT JOIN ovr_counts oc ON oc.decision_id = d.decision_id
+            LEFT JOIN case_claims cc ON cc.decision_id = d.decision_id
             LEFT JOIN latest_trace lt ON lt.decision_id = d.decision_id AND lt.rn = 1
             {where_sql}
-            ORDER BY d.created_at DESC
+            {order_sql}
             LIMIT ?
         """
         with ctx.db_lock:
@@ -299,8 +316,13 @@ def create_dashboard_router() -> APIRouter:
         for r in rows:
             item = dict(r)
             item["reason_codes"] = _safe_json_loads(item.pop("reason_codes_json", None), [])
+            lease_exp = item.get("claim_lease_expires_at")
+            item["claim_active"] = bool(lease_exp is not None and float(lease_exp) > now_ts)
+            if not item["claim_active"]:
+                item["claimed_by"] = None
+            item["expected_loss_proxy"] = round(float(item.get("expected_loss_proxy") or 0.0), 2)
             cases.append(item)
-        return {"cases": cases}
+        return {"cases": cases, "sort_mode": "expected_loss" if use_el_sort else "created_at"}
 
     @router.get("/v1/dashboard/cases/{decision_id}")
     def dashboard_case_detail(decision_id: str, request: Request) -> dict[str, Any]:
@@ -324,8 +346,32 @@ def create_dashboard_router() -> APIRouter:
                     (decision_id,),
                 ).fetchall()
             ]
+            claim_row = ctx.conn.execute(
+                "SELECT claimed_by, lease_expires_at, claimed_at FROM case_claims WHERE decision_id = ?",
+                (decision_id,),
+            ).fetchone()
         features = _safe_json_loads(dec_row["features_json"], {})
         attrs = tool_get_model_attributions(features, ctx.champion, ctx.challenger, top_k=3)
+        reason_codes = _safe_json_loads(dec_row["reason_codes_json"], [])
+        dec_keys = set(dec_row.keys())
+        hard_hits = _safe_json_loads(dec_row["hard_rule_hits_json"], []) if "hard_rule_hits_json" in dec_keys else []
+        rule_cfg = ctx.read_rules()
+        checked_rules = [str(r.get("id", "")) for r in (rule_cfg.get("rules") or []) if r.get("enabled")]
+        conflict_summary = build_conflict_summary(
+            action=str(dec_row["action"]),
+            conformal_set=str(dec_row["conformal_set"]),
+            hard_rule_hits=[str(x) for x in hard_hits],
+            reason_codes=[str(x) for x in reason_codes],
+            checked_rules=checked_rules,
+            shap_top_factors=attrs.get("challenger_top_shap_factors") or [],
+        )
+        claim_info = None
+        if claim_row is not None and float(claim_row["lease_expires_at"]) > time.time():
+            claim_info = {
+                "claimed_by": str(claim_row["claimed_by"]),
+                "lease_expires_at": float(claim_row["lease_expires_at"]),
+                "claimed_at": str(claim_row["claimed_at"]),
+            }
         latest_trace: dict[str, Any] | None = None
         if tr_row is not None:
             tr_out = _safe_json_loads(tr_row["output_json"], {})
@@ -359,11 +405,14 @@ def create_dashboard_router() -> APIRouter:
                 "challenger_prob": dec_row["challenger_prob"],
                 "conformal_set": dec_row["conformal_set"],
                 "limit_multiplier": dec_row["limit_multiplier"],
-                "reason_codes": _safe_json_loads(dec_row["reason_codes_json"], []),
+                "reason_codes": reason_codes,
+                "hard_rule_hits": hard_hits,
                 "latency_ms": dec_row["latency_ms"],
                 "created_at": dec_row["created_at"],
             },
             "attributions": attrs,
+            "conflict_summary": conflict_summary,
+            "claim": claim_info,
             "latest_trace": latest_trace,
             "overrides": ovr_rows,
         }

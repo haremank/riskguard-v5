@@ -1,0 +1,84 @@
+name: RiskGuard CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies (dev + platform)
+        run: uv pip install --system -e ".[dev,platform]"
+      - name: Ruff fast bug check (F821,F401,E9) + full lint
+        run: |
+          ruff check --select F821,F401,E9 src tests scripts
+          ruff check src tests
+      - name: Entry-point real import smoke
+        run: |
+          python - <<'PY'
+          import importlib
+          for mod in (
+              "riskguard.gateway.api",
+              "riskguard.gateway.dashboard_routes",
+              "riskguard.agents.gray_zone_loop",
+              "riskguard.governance.plot_reports",
+              "riskguard.governance.ab_eval_m7",
+          ):
+              importlib.import_module(mod)
+          print("IMPORT_SMOKE=PASS")
+          PY
+      - name: Doc / script / ADR sync check
+        run: python scripts/check_doc_script_sync.py
+      - name: Public release secret & PII audit
+        run: python scripts/publish_audit.py .
+      - name: Unit & governance tests (isolated tmp)
+        run: pytest -q
+      - name: Isolated report chart check (when stage reports exist)
+        run: |
+          python - <<'PY'
+          import pathlib, subprocess, sys, tempfile
+          req = [
+              pathlib.Path("reports/stage1_training_report.json"),
+              pathlib.Path("reports/stage2_eval_report.json"),
+              pathlib.Path("reports/m7_blind_test_result.json"),
+          ]
+          if all(p.exists() for p in req):
+              with tempfile.TemporaryDirectory() as td:
+                  subprocess.check_call([sys.executable, "-m", "riskguard.governance.plot_reports", "--out-dir", td])
+                  outs = sorted(pathlib.Path(td).glob("fig*.png"))
+                  assert len(outs) == 4, f"expected 4 figs, got {len(outs)}"
+                  print("ISOLATED_CHARTS=PASS", [p.name for p in outs])
+          else:
+              print("ISOLATED_CHARTS=SKIP (no full BAF stage reports in checkout)")
+          PY
+      - name: Honesty surface scan
+        run: |
+          python - <<'PY'
+          import json, pathlib, sys
+          rules_path = pathlib.Path("docs/surface_rules.json")
+          if not rules_path.exists():
+              print("SURFACE_SCAN=SKIP")
+              sys.exit(0)
+          rules = json.loads(rules_path.read_text(encoding="utf-8"))
+          banned = rules["banned_terms"]
+          hits = []
+          for p in pathlib.Path(".").rglob("*"):
+              if any(part in {".git", ".venv", "__pycache__", "reports", "data"} for part in p.parts):
+                  continue
+              if p.is_file() and p.suffix in {".md", ".py", ".yaml", ".yml", ".json", ".sql", ".js", ".html"} and p.name != "surface_rules.json":
+                  txt = p.read_text(encoding="utf-8", errors="ignore")
+                  for term in banned:
+                      if term in txt:
+                          hits.append((str(p), term))
+          if hits:
+              print("SURFACE_HITS:", hits)
+              sys.exit(1)
+          print("SURFACE_HITS=0")
+          PY

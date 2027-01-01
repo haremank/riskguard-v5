@@ -38,9 +38,17 @@ def connect_audit_db(
             ("priority_level", "TEXT"),
             ("hard_rule_hits_json", "TEXT"),
             ("champion_prob", "REAL"),
+            ("amount_proxy", "REAL"),
         ):
             if col not in dec_cols:
                 conn.execute(f"ALTER TABLE decisions ADD COLUMN {col} {ddl};")
+        ovr_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(human_overrides);").fetchall()}
+        if "reason_code" not in ovr_cols:
+            conn.execute("ALTER TABLE human_overrides ADD COLUMN reason_code TEXT NOT NULL DEFAULT 'OTHER_LEGACY';")
+        if "pending_second_approval" not in ovr_cols:
+            conn.execute(
+                "ALTER TABLE human_overrides ADD COLUMN pending_second_approval INTEGER NOT NULL DEFAULT 0;"
+            )
         # Re-assert foreign_keys after executescript for safety across SQLite builds.
         conn.execute("PRAGMA foreign_keys = ON;")
     return conn

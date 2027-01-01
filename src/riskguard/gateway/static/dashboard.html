@@ -41,6 +41,22 @@
         <div class="grid cb-grid" id="offlineCbGrid"></div>
       </div>
 
+      <div class="card mb" id="paretoCard">
+        <h2>业务成本比帕累托滑块（10:1 / 20:1 / 50:1）与 M7 四层漏斗联动<span class="muted right-slot">纯手写语义 SVG · 零 ECharts/React 依赖</span></h2>
+        <div class="pareto-controls" id="paretoControls">
+          <span class="muted">FN:FP 成本比：</span>
+          <button class="btn active-filter" data-ratio="fn_fp_10_to_1">10:1（平衡转化）</button>
+          <button class="btn" data-ratio="fn_fp_20_to_1">20:1（推荐防损）</button>
+          <button class="btn" data-ratio="fn_fp_50_to_1">50:1（严格拦截）</button>
+          <span class="muted">（分离 <code>step_up_cap</code> 自动增信层与 <code>manual_review</code> 人工队列）</span>
+        </div>
+        <div class="pareto-svg-wrap" id="paretoSvgWrap"></div>
+        <div class="pareto-meta-grid" id="paretoMetaGrid"></div>
+        <div class="status-note warn mt-10" id="abHonestyNote">
+          <strong>诚实基准声明：</strong>加载 A/B 评测元数据中...
+        </div>
+      </div>
+
       <div class="card mb" id="promptCmpCard"></div>
 
       <div class="card mb" id="scenariosCard"></div>
@@ -86,7 +102,7 @@
         </div>
 
         <div class="card">
-          <h2>结构化证据与只读研判<button class="btn warn right-slot" id="btnTriage" disabled>触发 Agent 研判 (openai-compatible-endpoint)</button></h2>
+          <h2>结构化证据与只读研判<button class="btn warn right-slot" id="btnTriage" disabled>触发 Agent 只读研判</button></h2>
           <div id="evalSummary" class="muted">尚未发起请求，请先点击左侧「提交评估」。</div>
           <div id="triageErr" class="error-banner"></div>
           <div id="evalEvidencePanel"></div>
@@ -107,7 +123,7 @@
           <h2>SQLite 不可变决策队列<button class="btn right-slot" id="btnRefreshCases">刷新</button></h2>
           <div class="btn-row" id="queueFilters">
             <button class="btn active-filter" data-filter="all">全部</button>
-            <button class="btn" data-filter="manual_review">manual_review</button>
+            <button class="btn" data-filter="manual_review">manual_review (按预期损失排序)</button>
             <button class="btn" data-filter="reject">reject</button>
             <button class="btn" data-filter="step_up_cap">step_up_cap</button>
             <button class="btn" data-filter="fallback">FALLBACK</button>
@@ -119,11 +135,13 @@
                 <tr>
                   <th>decision_id</th>
                   <th>动作</th>
-                  <th>Challenger P</th>
+                  <th data-num="true">Challenger P</th>
+                  <th data-num="true">预期损失代理</th>
                   <th>集合</th>
-                  <th>PDO 分</th>
+                  <th data-num="true">PDO 分</th>
+                  <th>认领</th>
                   <th>Triage</th>
-                  <th>覆写</th>
+                  <th data-num="true">覆写</th>
                 </tr>
               </thead>
               <tbody id="casesBody"></tbody>
@@ -134,7 +152,7 @@
 
         <div class="card">
           <h2>Append-Only 人工覆写<span class="mono-inline muted">POST /v1/risk/overrides</span></h2>
-          <div class="status-note warn">数据库物理触发器硬锁：<code>human_overrides</code> 禁 UPDATE / DELETE；<code>policy_rev</code> 由服务端自动从原决策行继承（客户端不可伪造）。</div>
+          <div class="status-note warn">数据库物理触发器硬锁：<code>human_overrides</code> 禁 UPDATE / DELETE；<code>policy_rev</code> 由服务端自动从原决策行继承；放宽高危/拒件自动标记 <code>pending_second_approval</code>。</div>
           <label for="ovDecisionId">decision_id</label>
           <input id="ovDecisionId" placeholder="点击左侧表格行填入" />
           <label for="ovAction">新动作（new_action）</label>
@@ -144,11 +162,20 @@
             <option value="manual_review">manual_review（人工复核）</option>
             <option value="reject">reject（拒绝）</option>
           </select>
+          <label for="ovReasonCode">结构化覆写码（reason_code，必选）</label>
+          <select id="ovReasonCode">
+            <option value="VERIFIED_DOCS">VERIFIED_DOCS（补充核验材料通过）</option>
+            <option value="FALSE_POSITIVE_RULE">FALSE_POSITIVE_RULE（规则误杀）</option>
+            <option value="CONFIRMED_FRAUD">CONFIRMED_FRAUD（确认欺诈风险）</option>
+            <option value="HIGH_VALUE_ESCALATION">HIGH_VALUE_ESCALATION（大额升级复核）</option>
+            <option value="POLICY_EXCEPTION">POLICY_EXCEPTION（政策例外审批）</option>
+          </select>
           <label for="ovReviewer">复核员 ID（本地演示用，生产须接 SSO/RBAC）</label>
           <input id="ovReviewer" value="analyst_demo_01" />
           <label for="ovReason">覆写原因（reason）</label>
           <input id="ovReason" value="人工核验补充材料后覆写" />
           <div class="btn-row">
+            <button class="btn" id="btnClaimCase">抢单锁定 (15m 租约)</button>
             <button class="btn primary" id="btnSubmitOverride">追加覆写记录</button>
           </div>
           <div id="ovErr" class="error-banner"></div>

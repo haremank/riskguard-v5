@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     priority_level     TEXT,
     hard_rule_hits_json TEXT,
     champion_prob      REAL,
+    amount_proxy       REAL,
     created_at         TEXT NOT NULL
 );
 
@@ -73,7 +74,9 @@ CREATE TABLE IF NOT EXISTS human_overrides (
     old_action         TEXT NOT NULL CHECK (old_action IN ('approve', 'step_up_cap', 'manual_review', 'reject')),
     new_action         TEXT NOT NULL CHECK (new_action IN ('approve', 'step_up_cap', 'manual_review', 'reject')),
     reviewer_id        TEXT NOT NULL,
+    reason_code        TEXT NOT NULL DEFAULT 'OTHER_LEGACY',
     reason             TEXT NOT NULL,
+    pending_second_approval INTEGER NOT NULL DEFAULT 0 CHECK (pending_second_approval IN (0, 1)),
     policy_rev         TEXT NOT NULL,
     created_at         TEXT NOT NULL
 );
@@ -198,3 +201,13 @@ CREATE TABLE IF NOT EXISTS triage_jobs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_triage_jobs_status_lease ON triage_jobs(status, lease_expires_at);
+
+-- Case review soft-lock table (keeps `decisions` strictly immutable!)
+CREATE TABLE IF NOT EXISTS case_claims (
+    decision_id        TEXT PRIMARY KEY REFERENCES decisions(decision_id),
+    claimed_by         TEXT NOT NULL,
+    lease_expires_at   REAL NOT NULL,
+    claimed_at         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_case_claims_lease ON case_claims(lease_expires_at);

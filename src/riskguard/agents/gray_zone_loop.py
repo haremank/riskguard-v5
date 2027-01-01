@@ -205,6 +205,39 @@ def build_sanitized_skeptic_input(
     }
 
 
+def build_conflict_summary(
+    *,
+    action: str,
+    conformal_set: str,
+    hard_rule_hits: list[str],
+    reason_codes: list[str],
+    checked_rules: list[str] | None = None,
+    shap_top_factors: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build a structured single-case conflict bar comparing top model factors vs hit/unhit rules."""
+    hit_set = {str(r) for r in (hard_rule_hits or [])}
+    rule_codes = [c for c in (reason_codes or []) if str(c).startswith("RC_RULE_")]
+    active_hits = sorted(hit_set | set(rule_codes))
+    unhit_rules = sorted(r for r in (checked_rules or []) if r not in active_hits)
+    top3_model = [
+        {"feature": str(f.get("feature", "")), "shap_value": round(float(f.get("shap_value", 0.0)), 4)}
+        for f in (shap_top_factors or [])[:3]
+        if isinstance(f, dict)
+    ]
+    conflict_detected = bool(
+        (conformal_set == "{0,1}")
+        or (active_hits and action in ("approve", "step_up_cap"))
+        or (not active_hits and action in ("manual_review", "reject"))
+    )
+    return {
+        "conflict_detected": conflict_detected,
+        "conformal_set": conformal_set,
+        "model_top_features": top3_model,
+        "hit_rules": active_hits,
+        "unhit_rules": unhit_rules,
+    }
+
+
 def run_one_way_skeptic(
     sanitized_payload: dict[str, Any],
     *,

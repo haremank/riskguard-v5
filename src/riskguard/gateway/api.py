@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import pathlib
 import sqlite3
@@ -55,13 +56,29 @@ class EvaluateRequest(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
+ALLOWED_OVERRIDE_REASON_CODES: frozenset[str] = frozenset({
+    "VERIFIED_DOCS",
+    "FALSE_POSITIVE_RULE",
+    "CONFIRMED_FRAUD",
+    "HIGH_VALUE_ESCALATION",
+    "POLICY_EXCEPTION",
+    "OTHER_LEGACY",
+})
+
+
 class OverrideRequest(BaseModel):
     decision_id: str = Field(min_length=1)
     new_action: str = Field(pattern="^(approve|step_up_cap|manual_review|reject)$")
     reviewer_id: str = Field(min_length=1)
+    reason_code: str = Field(min_length=1)
     reason: str = Field(min_length=1)
     # Deprecated client field: ignored on write; server inherits policy_version from decisions row.
     policy_rev: str | None = Field(default=None)
+
+
+class ClaimRequest(BaseModel):
+    claimed_by: str = Field(min_length=1, max_length=64)
+    lease_seconds: int = Field(default=900, ge=30, le=7200)
 
 
 class RuleDecisionRequest(BaseModel):
@@ -349,6 +366,8 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         features_json = json.dumps(canon, sort_keys=True, separators=(",", ":"), allow_nan=False)
         champ_prob_r = round(champ_res["prob"], 10)
         hard_hits_json = json.dumps(dec.hard_rule_hits, ensure_ascii=True)
+        raw_lim = transformed.get("proposed_credit_limit")
+        amount_proxy = float(raw_lim) if isinstance(raw_lim, (int, float)) and not isinstance(raw_lim, bool) and math.isfinite(float(raw_lim)) else None
         try:
             with c.db_lock:
                 c.conn.execute(
@@ -358,8 +377,9 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                         model_version, rule_version, policy_version, prompt_version,
                         champion_score, champion_prob, challenger_prob, conformal_set, action,
                         limit_multiplier, effective_limit, appeal_eligibility, priority_level,
-                        hard_rule_hits_json, reason_codes_json, kill_switch_mode, latency_ms, trace_id, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        hard_rule_hits_json, reason_codes_json, kill_switch_mode, latency_ms,
+                        trace_id, amount_proxy, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         decision_id,
@@ -385,6 +405,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                         mode,
                         latency_ms,
                         trace_id,
+                        amount_proxy,
                         created_at,
                     ),
                 )
@@ -473,6 +494,14 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
     @app.post("/v1/risk/overrides")
     def create_override(req: OverrideRequest, request: Request) -> dict[str, Any]:
         principal = authenticate_request(request, allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}))
+        if req.reason_code not in ALLOWED_OVERRIDE_REASON_CODES:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "error": "INVALID_REASON_CODE",
+                    "allowed": sorted(ALLOWED_OVERRIDE_REASON_CODES),
+                },
+            )
         effective_reviewer = principal.subject if is_auth_required() else req.reviewer_id
         c = get_ctx()
         with c.db_lock:
@@ -495,16 +524,26 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                 (req.decision_id,),
             ).fetchone()
             old_action = str(prev_ovr["new_action"]) if prev_ovr is not None else str(dec["action"])
+            rank = {"approve": 0, "step_up_cap": 1, "manual_review": 2, "reject": 3}
+            chall_p = float(dec["challenger_prob"] or 0.0)
+            pending_second = 1 if (
+                rank.get(req.new_action, 2) < rank.get(old_action, 2)
+                and (old_action == "reject" or chall_p >= 0.08)
+            ) else 0
             inherited_policy_rev = str(dec["policy_version"])
             override_id = f"ovr_{uuid.uuid4().hex[:16]}"
             created_at = datetime.now(UTC).isoformat()
             c.conn.execute(
                 """
                 INSERT INTO human_overrides (
-                    override_id, decision_id, old_action, new_action, reviewer_id, reason, policy_rev, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    override_id, decision_id, old_action, new_action, reviewer_id,
+                    reason_code, reason, pending_second_approval, policy_rev, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (override_id, req.decision_id, old_action, req.new_action, effective_reviewer, req.reason, inherited_policy_rev, created_at),
+                (
+                    override_id, req.decision_id, old_action, req.new_action, effective_reviewer,
+                    req.reason_code, req.reason, pending_second, inherited_policy_rev, created_at,
+                ),
             )
             enqueue_outbox_event(
                 c.conn,
@@ -516,6 +555,8 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                     "old_action": old_action,
                     "new_action": req.new_action,
                     "reviewer_id": effective_reviewer,
+                    "reason_code": req.reason_code,
+                    "pending_second_approval": bool(pending_second),
                     "policy_rev": inherited_policy_rev,
                 },
             )
@@ -525,10 +566,67 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             "old_action": old_action,
             "new_action": req.new_action,
             "reviewer_id": effective_reviewer,
+            "reason_code": req.reason_code,
+            "pending_second_approval": bool(pending_second),
             "policy_rev": inherited_policy_rev,
             "append_only": True,
             "created_at": created_at,
         }
+
+    @app.post("/v1/risk/cases/{decision_id}/claim")
+    def claim_case(decision_id: str, req: ClaimRequest, request: Request) -> dict[str, Any]:
+        """Atomically acquire a time-bounded soft lock so two analysts do not double-review a gray-zone case."""
+        principal = authenticate_request(request, allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}))
+        actor = principal.subject if is_auth_required() else req.claimed_by
+        now_ts = time.time()
+        lease_end = now_ts + float(req.lease_seconds)
+        now_iso = datetime.now(UTC).isoformat()
+        c = get_ctx()
+        with c.db_lock:
+            exists = c.conn.execute("SELECT 1 FROM decisions WHERE decision_id = ?", (decision_id,)).fetchone()
+            if exists is None:
+                raise HTTPException(status_code=404, detail=f"Decision not found: {decision_id}")
+            cur = c.conn.execute("SELECT claimed_by, lease_expires_at FROM case_claims WHERE decision_id = ?", (decision_id,)).fetchone()
+            if cur is not None and float(cur["lease_expires_at"]) > now_ts and str(cur["claimed_by"]) != actor:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "error": "CASE_ALREADY_CLAIMED",
+                        "claimed_by": str(cur["claimed_by"]),
+                        "lease_expires_at": float(cur["lease_expires_at"]),
+                    },
+                )
+            c.conn.execute(
+                """
+                INSERT INTO case_claims (decision_id, claimed_by, lease_expires_at, claimed_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(decision_id) DO UPDATE SET
+                    claimed_by = excluded.claimed_by,
+                    lease_expires_at = excluded.lease_expires_at,
+                    claimed_at = excluded.claimed_at
+                """,
+                (decision_id, actor, lease_end, now_iso),
+            )
+        return {
+            "decision_id": decision_id,
+            "claimed_by": actor,
+            "lease_expires_at": lease_end,
+            "claimed_at": now_iso,
+        }
+
+    @app.post("/v1/risk/cases/{decision_id}/release")
+    def release_case(decision_id: str, request: Request) -> dict[str, Any]:
+        principal = authenticate_request(request, allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}))
+        actor = principal.subject if is_auth_required() else None
+        c = get_ctx()
+        with c.db_lock:
+            cur = c.conn.execute("SELECT claimed_by FROM case_claims WHERE decision_id = ?", (decision_id,)).fetchone()
+            if cur is None:
+                return {"decision_id": decision_id, "released": False}
+            if actor is not None and str(cur["claimed_by"]) != actor and principal.role != ROLE_OFFICER:
+                raise HTTPException(status_code=403, detail="CLAIM_RELEASE_FORBIDDEN")
+            c.conn.execute("DELETE FROM case_claims WHERE decision_id = ?", (decision_id,))
+        return {"decision_id": decision_id, "released": True}
 
     @app.post("/v1/risk/rule-candidates/import-archive")
     def import_archived_rule_candidates(request: Request) -> dict[str, Any]:
