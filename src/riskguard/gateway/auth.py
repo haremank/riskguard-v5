@@ -78,10 +78,14 @@ def revoke_jti(conn: sqlite3.Connection, jti: str, exp_ts: float, reason: str = 
     )
 
 
-def is_jti_revoked(conn: sqlite3.Connection | None, jti: str | None) -> bool:
+def is_jti_revoked(conn: sqlite3.Connection | None, jti: str | None, *, lock: Any | None = None) -> bool:
     if conn is None or not jti:
         return False
-    row = conn.execute("SELECT 1 FROM revoked_jtis WHERE jti = ? AND exp_ts >= ?", (jti, time.time())).fetchone()
+    if lock is not None:
+        with lock:
+            row = conn.execute("SELECT 1 FROM revoked_jtis WHERE jti = ? AND exp_ts >= ?", (jti, time.time())).fetchone()
+    else:
+        row = conn.execute("SELECT 1 FROM revoked_jtis WHERE jti = ? AND exp_ts >= ?", (jti, time.time())).fetchone()
     return row is not None
 
 
@@ -90,6 +94,7 @@ def authenticate_request(
     *,
     allowed_roles: frozenset[str] | None = None,
     revocation_conn: sqlite3.Connection | None = None,
+    revocation_lock: Any | None = None,
 ) -> AuthPrincipal:
     """Validate JWT (pinned HS256 or RS256) or X-API-Key and enforce RBAC + jti revocation."""
     if not is_auth_required():
@@ -174,7 +179,7 @@ def authenticate_request(
     jti = str(payload.get("jti") or "").strip() or None
     if not sub or role not in VALID_ROLES:
         raise HTTPException(status_code=401, detail="INVALID_JWT_CLAIMS: valid sub and role required")
-    if is_jti_revoked(revocation_conn, jti):
+    if is_jti_revoked(revocation_conn, jti, lock=revocation_lock):
         raise HTTPException(status_code=401, detail="REVOKED_JWT_JTI")
 
     principal = AuthPrincipal(subject=sub, role=role, auth_method="jwt", jti=jti)

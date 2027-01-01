@@ -353,7 +353,7 @@ def decide_single(
         priority_level=priority_level,
         rule_version=rule_version,
         rule_version_sha=rule_sha,
-        needs_llm_triage=(action != "approve"),
+        needs_llm_triage=(action == "manual_review"),
         kill_switch_mode=kill_switch_mode,
         effective_execution_mode=effective_mode,
         fallback_reason=fallback_reason,

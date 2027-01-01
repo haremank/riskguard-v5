@@ -18,7 +18,7 @@ roles:
 label_maturity:
   maturity_window_days: 14
   embargo_days: 1
-  censor_incomplete_tail: false
+  censor_incomplete_tail: true
 split:
   strategy: "event_time_with_embargo"
   has_temporal_axis: true

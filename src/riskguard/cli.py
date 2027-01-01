@@ -43,7 +43,7 @@ def _safe_extract_zip(zip_path: pathlib.Path, dest_dir: pathlib.Path) -> list[st
     with zipfile.ZipFile(zip_path) as zf:
         for info in zf.infolist():
             target = (root / info.filename).resolve()
-            if not str(target).startswith(str(root)):
+            if not target.is_relative_to(root):
                 raise ValueError(f"ZIP_SLIP_BLOCKED: {info.filename!r}")
         zf.extractall(root)
         extracted = [i.filename for i in zf.infolist()]

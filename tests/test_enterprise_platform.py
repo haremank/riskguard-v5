@@ -284,7 +284,7 @@ def test_f01_auth_rbac_f06_override_f07_hmac_f10_replay_f12_metrics(
         headers={"Authorization": f"Bearer {officer_tok}"},
     )
     assert cb_res.status_code == 200
-    metrics_resp = client.get("/metrics")
+    metrics_resp = client.get("/metrics", headers=svc_hdr)
     assert metrics_resp.status_code == 200 and "riskguard_decisions_total" in metrics_resp.text
 
 

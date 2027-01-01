@@ -221,7 +221,7 @@ def _invoke_llm_fail_closed(
                 base_url=effective_zcode_url or "http://localhost:8000/v1",
                 model=zcode_model or os.environ.get("ZCODE_MODEL", "wb/deepseek-v4.1-flash"),
             )
-    except (httpx.HTTPError, TimeoutError, OSError, json.JSONDecodeError, KeyError, IndexError, RuntimeError) as exc:
+    except Exception as exc:  # noqa: BLE001 — Fail-Closed on OpenAI SDK/HTTP/timeout/parse errors
         err_meta = {
             "gen_ai_system": "llm_error_fail_closed",
             "gen_ai_model": zcode_model or os.environ.get("ZCODE_MODEL", "unknown"),

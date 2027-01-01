@@ -16,6 +16,12 @@ from riskguard.agents.gray_zone_loop import build_conflict_summary
 from riskguard.agents.tools_readonly import tool_get_model_attributions
 from riskguard.config import REPO_ROOT, load_yaml
 from riskguard.data.shared_features import PROTECTED_ATTRS, extract_features_and_label
+from riskguard.gateway.auth import (
+    ROLE_ANALYST,
+    ROLE_AUDITOR,
+    ROLE_OFFICER,
+    authenticate_request,
+)
 from riskguard.gateway.decision_core import PolicyParams
 from riskguard.gateway.platform_runtime import compute_windowed_stats
 from riskguard.modeling.eval_frontier import apply_policy_batch
@@ -200,11 +206,23 @@ def create_dashboard_router() -> APIRouter:
     @router.get("/v1/dashboard/counts")
     def dashboard_counts(request: Request) -> dict[str, Any]:
         ctx = _get_ctx(request)
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}),
+            revocation_conn=ctx.conn,
+            revocation_lock=ctx.db_lock,
+        )
         return _compute_live_runtime_stats(ctx)
 
     @router.get("/v1/dashboard/summary")
     def dashboard_summary(request: Request) -> dict[str, Any]:
         ctx = _get_ctx(request)
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}),
+            revocation_conn=ctx.conn,
+            revocation_lock=ctx.db_lock,
+        )
         mode, llm_enabled = ctx.read_kill_switch()
         rep = REPO_ROOT / "reports"
         m7 = _read_json_cached(rep / "m7_blind_test_result.json")
@@ -248,7 +266,14 @@ def create_dashboard_router() -> APIRouter:
 
     @router.get("/v1/dashboard/samples")
     def dashboard_samples(request: Request) -> dict[str, Any]:
-        return {"samples": _load_m6_demo_samples(_get_ctx(request))}
+        ctx = _get_ctx(request)
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}),
+            revocation_conn=ctx.conn,
+            revocation_lock=ctx.db_lock,
+        )
+        return {"samples": _load_m6_demo_samples(ctx)}
 
     @router.get("/v1/dashboard/cases")
     def dashboard_cases(
@@ -260,6 +285,12 @@ def create_dashboard_router() -> APIRouter:
         sort_by: str = "default",
     ) -> dict[str, Any]:
         ctx = _get_ctx(request)
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}),
+            revocation_conn=ctx.conn,
+            revocation_lock=ctx.db_lock,
+        )
         safe_lim = max(1, min(limit, 100))
         clauses: list[str] = []
         params: list[Any] = []
@@ -331,6 +362,12 @@ def create_dashboard_router() -> APIRouter:
     def dashboard_case_detail(decision_id: str, request: Request) -> dict[str, Any]:
         """Structured 4-panel analyst evidence drawer — never leaks violated raw LLM output."""
         ctx = _get_ctx(request)
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}),
+            revocation_conn=ctx.conn,
+            revocation_lock=ctx.db_lock,
+        )
         with ctx.db_lock:
             dec_row = ctx.conn.execute("SELECT * FROM decisions WHERE decision_id = ?", (decision_id,)).fetchone()
             if dec_row is None:
@@ -423,6 +460,12 @@ def create_dashboard_router() -> APIRouter:
     @router.get("/v1/dashboard/rule_candidates")
     def dashboard_rule_candidates(request: Request) -> dict[str, Any]:
         ctx = _get_ctx(request)
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}),
+            revocation_conn=ctx.conn,
+            revocation_lock=ctx.db_lock,
+        )
         source = "gateway_db"
         with ctx.db_lock:
             rows = [dict(r) for r in ctx.conn.execute("SELECT * FROM rule_candidates ORDER BY rule_id DESC").fetchall()]

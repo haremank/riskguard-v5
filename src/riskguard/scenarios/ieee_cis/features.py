@@ -201,7 +201,8 @@ class EntityStatsEncoder:
         n = max(len(df_train), 1)
         freq_maps: dict[str, dict[str, float]] = {}
         for col in FREQ_ENCODE_COLS:
-            vc = df_train[col].astype(object).where(df_train[col].notna(), "__MISSING__").astype(str).value_counts(dropna=False)
+            norm_s = pd.Series([_norm_entity_id(v) or "__MISSING__" for v in df_train[col].tolist()], index=df_train.index)
+            vc = norm_s.value_counts(dropna=False)
             freq_maps[col] = {str(k): float(v / n) for k, v in vc.items()}
 
         amt = pd.to_numeric(df_train["TransactionAmt"], errors="coerce")
@@ -242,7 +243,7 @@ class EntityStatsEncoder:
 
         for col in FREQ_ENCODE_COLS:
             fmap = self.freq_maps[col]
-            s = df[col].fillna("__MISSING__").astype(str).to_numpy()
+            s = [_norm_entity_id(v) or "__MISSING__" for v in df[col].tolist()]
             cols[f"{col}_fe"] = np.array([fmap.get(v, 0.0) for v in s], dtype=np.float64)
 
         amt = cols["TransactionAmt"]
@@ -295,8 +296,14 @@ class EntityStatsEncoder:
         return cls(**raw)
 
     def transform_single(self, raw: dict[str, Any]) -> dict[str, float]:
-        """Single-row online inference strictly sharing transform() logic."""
-        df_one = pd.DataFrame([raw])
+        """Single-row online inference strictly sharing add_base_time_and_uid_features() + transform()."""
+        row = dict(raw)
+        for col in ("TransactionDT", "TransactionAmt", "D1", "card1", "addr1", "P_emaildomain", "R_emaildomain", *FREQ_ENCODE_COLS):
+            row.setdefault(col, np.nan)
+        df_one = add_base_time_and_uid_features(pd.DataFrame([row]))
+        for vcol, default in (("uid_tx_cnt_1h", 0.0), ("uid_tx_cnt_24h", 0.0), ("uid_prev_amt_diff", np.nan)):
+            if vcol not in df_one.columns:
+                df_one[vcol] = default
         return {k: float(v) for k, v in self.transform(df_one).iloc[0].to_dict().items()}
 
 
@@ -313,8 +320,12 @@ def load_or_build_ieee_parquet(ieee_dir: str, out_parquet: str) -> pl.DataFrame:
         zp = d / zname
         csv_name = zname[:-4]
         if zp.exists() and not (d / csv_name).exists():
+            root = d.resolve()
             with zipfile.ZipFile(zp) as zf:
-                zf.extractall(d)
+                for info in zf.infolist():
+                    if not (root / info.filename).resolve().is_relative_to(root):
+                        raise ValueError(f"ZIP_SLIP_BLOCKED: {info.filename!r}")
+                zf.extractall(root)
     tx_cols = ["TransactionID", "isFraud", "TransactionDT"] + [
         c for c in (*BASE_NUM_COLS, *BASE_CAT_COLS) if not c.startswith(("id_", "Device"))
     ]

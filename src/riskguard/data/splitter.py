@@ -180,7 +180,15 @@ def split_by_manifest(
     c = np.cumsum(fracs)
     b1, b2, b3, b4 = [round(x * n) for x in c[:4]]
     t_vals = ordered.select(pl.col(tcol).cast(pl.Float64)).to_numpy().ravel()
-    emb = float(sp.embargo_seconds)
+    _unit_div = {
+        "seconds": 1.0,
+        "minutes": 60.0,
+        "hours": 3600.0,
+        "days": 86400.0,
+        "weeks": 604800.0,
+        "months": 2629800.0,
+    }.get(sp.time_unit, 1.0)
+    emb = float(sp.embargo_seconds) / _unit_div
 
     df_tr = ordered[:b1]
     n_censored_train = 0
@@ -205,7 +213,10 @@ def split_by_manifest(
     df_bl = ordered.filter(pl.col(tcol).cast(pl.Float64) > t4) if unlock_blind else None
 
     if emb > 0:
-        warnings.append(f"EMBARGO_APPLIED: {emb} ({sp.time_unit}) excluded at every split boundary.")
+        warnings.append(f"EMBARGO_APPLIED: {sp.embargo_seconds}s ({emb:g} {sp.time_unit}) excluded at every split boundary.")
+    cal_pos = int(df_ca.select(pl.col(manifest.roles.target_col).cast(pl.Int64).sum()).item() or 0)
+    if cal_pos < sp.min_positives_cal:
+        warnings.append(f"LOW_CAL_POSITIVES: cal_pos={cal_pos} < min_positives_cal={sp.min_positives_cal}")
     if n_censored_train > 0:
         warnings.append(f"LABEL_MATURITY_CENSORED: {n_censored_train} immature rows dropped from train tail.")
 

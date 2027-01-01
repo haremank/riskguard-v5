@@ -64,6 +64,10 @@ def validate_rule_config(rule_config: dict[str, Any]) -> list[dict[str, Any]]:
         if prio in seen_priorities:
             raise ValueError(f"Duplicate rule priority {prio} on rule {rid}")
         seen_priorities.add(prio)
+        if "action" in r or r.get("enabled", False):
+            act = str(r.get("action") or "").strip()
+            if act not in _VALID_ACTIONS:
+                raise ValueError(f"Rule {rid} has invalid action {act!r}; allowed={sorted(_VALID_ACTIONS)}")
         deps[rid] = [str(d) for d in (r.get("depends_on") or [])]
 
     for rid, dlist in deps.items():
@@ -71,16 +75,18 @@ def validate_rule_config(rule_config: dict[str, Any]) -> list[dict[str, Any]]:
             if dep not in seen_ids:
                 raise ValueError(f"Rule {rid} depends_on unknown rule {dep}")
 
-    # 3-color DFS cycle detection: 0=unvisited, 1=visiting, 2=visited
+    # 3-color DFS cycle & max-depth check (aligned with ZenRuleEngineAdapter depth <= 16)
     state: dict[str, int] = {rid: 0 for rid in deps}
 
-    def dfs(node: str) -> None:
+    def dfs(node: str, depth: int = 0) -> None:
+        if depth > 16:
+            raise ValueError(f"Rule dependency depth > 16 at rule {node}")
         state[node] = 1
         for nxt in deps[node]:
             if state[nxt] == 1:
                 raise ValueError(f"Cyclic dependency detected involving rules {node} -> {nxt}")
             if state[nxt] == 0:
-                dfs(nxt)
+                dfs(nxt, depth + 1)
         state[node] = 2
 
     for rid in deps:

@@ -20,13 +20,13 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 import polars as pl
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import average_precision_score, roc_auc_score, roc_curve
 
 from riskguard.data.adapter import ArtifactManifest, sha256_file_hex
 from riskguard.data.blind_lock import BlindLockGuard
 from riskguard.data.manifest import DatasetManifest
 from riskguard.data.splitter import split_by_manifest
-from riskguard.modeling.challenger import _make_platt_logreg
 from riskguard.modeling.mondrian_cp import (
     evaluate_conformal_coverage,
     fit_mondrian_quantiles,
@@ -34,6 +34,20 @@ from riskguard.modeling.mondrian_cp import (
 )
 from riskguard.modeling.stability_metrics import compute_gini_stability
 from riskguard.modeling.train_stage1 import compute_ece
+
+
+def _fit_temp_platt(z_val: np.ndarray, y_val: np.ndarray) -> tuple[float, float]:
+    """Scale-safe 2-param Platt calibration on raw logits (prevents slope collapse on extreme imbalance)."""
+    z = np.asarray(z_val, dtype=np.float64)
+    med = float(np.median(z))
+    iqr = float(np.percentile(z, 75) - np.percentile(z, 25))
+    scale = max(iqr, float(np.std(z)), 1e-3)
+    zs = (z - med) / scale
+    lr = LogisticRegression(C=10.0, solver="lbfgs", max_iter=1000)
+    lr.fit(zs.reshape(-1, 1), y_val)
+    a_s = float(lr.coef_[0][0])
+    b_s = float(lr.intercept_[0])
+    return a_s / scale, b_s - a_s * med / scale
 
 
 def _sigmoid(z: np.ndarray) -> np.ndarray:
@@ -182,21 +196,20 @@ def run_universal_train_eval(
     y_ca = splits.cal.select(pl.col(target_col).cast(pl.Int64)).to_numpy().ravel()
     y_sb = splits.sandbox.select(pl.col(target_col).cast(pl.Int64)).to_numpy().ravel()
 
-    spw = float((y_tr == 0).sum() / max((y_tr == 1).sum(), 1))
+    # v6.3 backport from v6.2 competition_upgrades: unweighted binary_logloss prevents extreme-spw calibration collapse.
     dtr = lgb.Dataset(X_tr.to_numpy(dtype=np.float64), label=y_tr, feature_name=feature_cols)
     dva = lgb.Dataset(X_va.to_numpy(dtype=np.float64), label=y_va, reference=dtr)
 
     booster = lgb.train(
         {
             "objective": "binary",
-            "metric": "auc",
+            "metric": "binary_logloss",
             "learning_rate": 0.05,
             "num_leaves": 31,
             "min_child_samples": max(20, min(100, len(y_tr) // 200)),
             "subsample": 0.8,
             "subsample_freq": 1,
             "colsample_bytree": 0.8,
-            "scale_pos_weight": spw,
             "seed": seed,
             "deterministic": True,
             "force_row_wise": True,
@@ -214,9 +227,7 @@ def run_universal_train_eval(
     z_ca = booster.predict(X_ca.to_numpy(dtype=np.float64), raw_score=True, num_iteration=best_it)
     z_sb = booster.predict(X_sb.to_numpy(dtype=np.float64), raw_score=True, num_iteration=best_it)
 
-    platt = _make_platt_logreg()
-    platt.fit(z_va.reshape(-1, 1), y_va)
-    pa, pb = float(platt.coef_[0][0]), float(platt.intercept_[0])
+    pa, pb = _fit_temp_platt(z_va, y_va)
     p_va = _sigmoid(pa * z_va + pb)
     p_ca = _sigmoid(pa * z_ca + pb)
     p_sb = _sigmoid(pa * z_sb + pb)
@@ -337,7 +348,14 @@ def run_universal_train_eval(
         "n_features": len(feature_cols),
         "n_categorical": len(cat_cols),
         "protected_attrs_excluded": manifest.roles.protected_attrs,
-        "model_meta": {"best_iteration": best_it, "scale_pos_weight": round(spw, 4), "platt_a": round(pa, 6), "platt_b": round(pb, 6)},
+        "model_meta": {
+            "best_iteration": best_it,
+            "scale_pos_weight": 1.0,
+            "unweighted_logloss": True,
+            "platt_a": round(pa, 6),
+            "platt_b": round(pb, 6),
+            "platt_slope_ok": bool(abs(pa) > 1e-3),
+        },
         "splits_stats": splits.stats,
         "metrics_val": _binary_metrics(y_va, p_va),
         "metrics_sandbox": _binary_metrics(y_sb, p_sb),

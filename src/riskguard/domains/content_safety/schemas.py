@@ -59,12 +59,21 @@ class ContentModerationVerdict(BaseModel):
     send_to_external_vlm: bool = False
     route_to_human_appeal_queue: bool = False
     fresh_moderator_required: bool = True
+    needs_secondary_eval: bool = False
 
 
 def aggregate_tiered_enforcement(item_id: str, hits: list[PolicyHit]) -> ContentModerationVerdict:
     """Cross-modal max-severity override: critical image/hash hit overrides benign text immediately."""
     if not hits:
-        return ContentModerationVerdict(item_id=item_id, final_actions=["pass"], max_severity="none")
+        # Decouple prefilter-miss from punitive soft_quarantine: flag for async secondary classification.
+        return ContentModerationVerdict(
+            item_id=item_id,
+            final_actions=["pass"],
+            max_severity="none",
+            send_to_external_vlm=False,
+            route_to_human_appeal_queue=False,
+            needs_secondary_eval=True,
+        )
 
     max_sev = max((h.severity for h in hits), key=lambda s: _SEVERITY_RANK[s])
     actions = sorted({h.recommended_action for h in hits}, key=lambda a: _ACTION_RANK[a], reverse=True)

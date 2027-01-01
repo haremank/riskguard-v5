@@ -245,7 +245,7 @@ def run_one_way_skeptic(
 ) -> dict[str, Any]:
     """Stateless one-way Skeptic veto.
 
-    Invariant: Skeptic can ONLY veto a relaxation down to `manual_review` (NEVER upgrade to `approve`).
+    Invariant: Skeptic can ONLY veto a relaxation by preserving `original_action` (NEVER downgrade reject or upgrade to approve).
     Any exception, malformed schema, or unknown code fails closed to `veto_relaxation=True`.
     """
     orig_rank = _ACTION_RANK.get(sanitized_payload["original_action"], 2)
@@ -267,7 +267,7 @@ def run_one_way_skeptic(
         return {
             "veto_relaxation": True,
             "reason_code": "HIGH_CAL_PROB",
-            "final_action": "manual_review" if orig_rank >= 2 else sanitized_payload["original_action"],
+            "final_action": sanitized_payload["original_action"],
             "source": "deterministic_floor",
         }
 
@@ -283,7 +283,7 @@ def run_one_way_skeptic(
             veto = bool(raw["veto_relaxation"])
             # One-way lock: NEVER permit Skeptic to upgrade/relax beyond original_action!
             final_act = (
-                "manual_review"
+                sanitized_payload["original_action"]
                 if (veto and is_relax)
                 else (sanitized_payload["proposed_action"] if (not veto and is_relax and prob < 0.10 and not gray) else sanitized_payload["original_action"])
             )
@@ -297,16 +297,16 @@ def run_one_way_skeptic(
             return {
                 "veto_relaxation": True,
                 "reason_code": "SKEPTIC_FAIL_CLOSED",
-                "final_action": "manual_review",
+                "final_action": sanitized_payload["original_action"],
                 "source": "skeptic_fail_closed",
             }
 
-    # Deterministic gray-zone policy when no live LLM is configured: keep gray-zone in manual_review on relaxation!
+    # Deterministic gray-zone policy when no live LLM is configured: preserve original_action on relaxation!
     if is_relax and gray:
         return {
             "veto_relaxation": True,
             "reason_code": "CONFORMAL_GRAY_ZONE",
-            "final_action": "manual_review",
+            "final_action": sanitized_payload["original_action"],
             "source": "deterministic_mock",
         }
     return {

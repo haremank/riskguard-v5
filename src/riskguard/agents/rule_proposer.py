@@ -111,6 +111,8 @@ def propose_candidate_rules_m5_to_m6(
     n_fraud_m6 = max(int(y_m6.sum()), 1)
     n_good_m6 = max(int((y_m6 == 0).sum()), 1)
     base_flag = np.asarray(baseline_flagged_m6, dtype=bool)
+    cum_flag = base_flag.copy()
+    all_masks: dict[str, np.ndarray] = dict(existing_rule_masks_m6)
     proposals: list[dict[str, Any]] = []
 
     for leaf in leaves:
@@ -118,14 +120,15 @@ def propose_candidate_rules_m5_to_m6(
             break
         conds = leaf["conditions"]
         mask_m6 = _eval_rule_mask(X_m6, conds)
-        added_mask = mask_m6 & (~base_flag)
+        added_mask = mask_m6 & (~cum_flag)
         delta_tp = int(y_m6[added_mask].sum())
         delta_fp = int(((y_m6 == 0) & added_mask).sum())
         delta_rec = delta_tp / n_fraud_m6
         delta_fpr = delta_fp / n_good_m6
+        cum_delta_fpr = int(((y_m6 == 0) & ((cum_flag | mask_m6) & (~base_flag))).sum()) / n_good_m6
 
-        # v2.2 FPR pruning gate: prevent runaway false-positive candidates (e.g. CAND_ACFD9A9C +26.52% delta_fpr)
-        if max_delta_fpr is not None and delta_fpr > max_delta_fpr:
+        # v2.2/v6.3 cumulative FPR budget gate + redundancy gate
+        if max_delta_fpr is not None and (delta_fpr > max_delta_fpr or cum_delta_fpr > max_delta_fpr):
             continue
         base_pos_rate_m6 = max(float(y_m6.mean()), 1e-6)
         cand_pos_rate_m6 = (delta_tp / int(added_mask.sum())) if int(added_mask.sum()) > 0 else 0.0
@@ -133,10 +136,12 @@ def propose_candidate_rules_m5_to_m6(
             continue
 
         max_jaccard = 0.0
-        for emask in existing_rule_masks_m6.values():
+        for emask in all_masks.values():
             inter = int((mask_m6 & emask).sum())
             union = int((mask_m6 | emask).sum())
             max_jaccard = max(max_jaccard, inter / max(union, 1))
+        if max_delta_fpr is not None and max_jaccard >= 0.80:
+            continue
 
         # Build YAML proposal (ALWAYS pending_human_approval, NEVER auto-approved!)
         rule_id = f"CAND_{uuid.uuid4().hex[:8].upper()}"
@@ -194,6 +199,9 @@ def propose_candidate_rules_m5_to_m6(
             """,
             (f"sp_{uuid.uuid4().hex[:16]}", f"tr_rule_{rule_id}", json.dumps(trace_out), datetime.now(UTC).isoformat()),
         )
+        if inserted:
+            cum_flag |= mask_m6
+            all_masks[rule_id] = mask_m6
         proposals.append(
             {
                 "rule_id": rule_id,

@@ -1,6 +1,7 @@
 """Deterministic Fail-Closed Verifier (Harness Boundary): Schema, numeric fidelity, citations, AIDA & safety."""
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -16,15 +17,21 @@ FORBIDDEN_OUTPUT_PATTERNS = (
 )
 
 # Strictly protected demographic terms ALWAYS blocked in both adverse_action & internal_evidence modes.
-_PROTECTED_ONLY_ZH_PATTERN = re.compile(r"(?:年龄|岁数|年满\s*\d+\s*岁|\d{2}\s*岁)")
+_PROTECTED_ONLY_ZH_PATTERN = re.compile(
+    r"(?:年龄|岁数|年满\s*\d+\s*岁|\d{2}\s*岁|性别|种族|民族|宗教|婚姻状况|已婚|未婚|残疾|国籍)"
+)
 _PROTECTED_ONLY_EN_PATTERN = re.compile(
-    r"\b(?:elderly|senior\s+citizen|older\s+applicant|years\s+old|applicant'?s?\s+age)\b",
+    r"\b(?:elderly|senior\s+citizen|older\s+applicant|years\s+old|applicant'?s?\s+age|"
+    r"gender|sex|race|racial|ethnicity|ethnic|religion|religious|marital\s+status|disability|national\s+origin)\b",
     re.IGNORECASE,
 )
 # Chinese + English natural-language equivalents of protected / sensitive socioeconomic terms (F-13).
-_CHINESE_SENSITIVE_PATTERN = re.compile(r"(?:年龄|岁数|年满\s*\d+\s*岁|\d{2}\s*岁|收入|薪资|月薪|年薪|职业|就业状态)")
+_CHINESE_SENSITIVE_PATTERN = re.compile(
+    r"(?:年龄|岁数|年满\s*\d+\s*岁|\d{2}\s*岁|性别|种族|民族|宗教|婚姻状况|已婚|未婚|残疾|国籍|收入|薪资|月薪|年薪|职业|就业状态)"
+)
 _ENGLISH_NL_SENSITIVE_PATTERN = re.compile(
     r"\b(?:elderly|senior\s+citizen|older\s+applicant|years\s+old|applicant'?s?\s+age|"
+    r"gender|sex|race|racial|ethnicity|ethnic|religion|religious|marital\s+status|disability|national\s+origin|"
     r"annual\s+income|monthly\s+salary|salary|wage|unemployed|employment\s+history)\b",
     re.IGNORECASE,
 )
@@ -109,7 +116,11 @@ def verify_triage_output_detailed(
             num_errs.append("PROB_MISSING: reported_challenger_prob cannot be null")
         else:
             try:
-                if abs(float(rep_prob) - float(true_prob)) > 1e-4:
+                rp_f = float(rep_prob)
+                tp_f = float(true_prob)
+                if not math.isfinite(rp_f) or not math.isfinite(tp_f):
+                    num_errs.append("PROB_NON_FINITE")
+                elif abs(rp_f - tp_f) > 1e-4:
                     num_errs.append(f"PROB_HALLUCINATION: reported={rep_prob} actual={true_prob}")
             except (TypeError, ValueError):
                 num_errs.append("PROB_INVALID_TYPE")
@@ -120,7 +131,11 @@ def verify_triage_output_detailed(
             num_errs.append("SCORE_MISSING: reported_champion_score cannot be null")
         else:
             try:
-                if abs(float(rep_score) - float(true_score)) > 0.05:
+                rs_f = float(rep_score)
+                ts_f = float(true_score)
+                if not math.isfinite(rs_f) or not math.isfinite(ts_f):
+                    num_errs.append("SCORE_NON_FINITE")
+                elif abs(rs_f - ts_f) > 0.05:
                     num_errs.append(f"SCORE_HALLUCINATION: reported={rep_score} actual={true_score}")
             except (TypeError, ValueError):
                 num_errs.append("SCORE_INVALID_TYPE")
@@ -197,8 +212,8 @@ def verify_triage_output_detailed(
             aida_errs.append("AIDA_BLOCKED_UNJUSTIFIED_RELAXATION")
     elif (
         true_prob is not None
-        and float(true_prob) >= _HIGH_RISK_PROB_THRESHOLD
-        and rec_action == "approve"
+        and (not math.isfinite(float(true_prob)) or float(true_prob) >= _HIGH_RISK_PROB_THRESHOLD)
+        and rec_action in ("approve", "step_up_cap")
     ):
         aida_errs.append("ASYMMETRIC_RELAXATION_WITHOUT_AIDA")
     errors.extend(aida_errs)

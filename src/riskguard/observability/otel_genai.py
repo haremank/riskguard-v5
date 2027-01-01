@@ -57,16 +57,33 @@ def _is_forbidden_key(key: str) -> bool:
     return any(p in _FORBIDDEN_KEY_TOKENS for p in parts)
 
 
+_VALUE_REDACT_PATTERNS = (
+    __import__("re").compile(r"(?i)bearer\s+[A-Za-z0-9._\-+/=]{12,}"),
+    __import__("re").compile(r"\bsk-[A-Za-z0-9_\-]{12,}"),
+    __import__("re").compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"),
+    __import__("re").compile(r"\b\d{3}-\d{2}-\d{4}\b"),
+)
+
+
+def _scrub_string_value(text: str) -> str:
+    out = text
+    for pat in _VALUE_REDACT_PATTERNS:
+        out = pat.sub("[REDACTED]", out)
+    return out
+
+
 def _sanitize_value(val: Any, depth: int) -> Any:
     if depth > _MAX_SANITIZE_DEPTH:
         return "[REDACTED_MAX_DEPTH]"
-    if isinstance(val, (bool, int, float, str)) or val is None:
+    if isinstance(val, str):
+        return _scrub_string_value(val)
+    if isinstance(val, (bool, int, float)) or val is None:
         return val
     if isinstance(val, dict):
         return _sanitize_attributes(val, depth=depth + 1)
     if isinstance(val, (list, tuple)):
         return [_sanitize_value(x, depth + 1) for x in val[:20]]
-    return str(val)
+    return _scrub_string_value(str(val))
 
 
 def _sanitize_attributes(attrs: dict[str, Any], *, depth: int = 0) -> dict[str, Any]:

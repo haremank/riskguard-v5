@@ -85,6 +85,7 @@ class RuleDecisionRequest(BaseModel):
     status: str = Field(pattern="^(approved|rejected)$")
     decided_by: str = Field(min_length=1)
     decided_reason: str = Field(min_length=1)
+    approval_nonce: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class GatewayContext:
@@ -229,7 +230,7 @@ def _row_to_response(row: sqlite3.Row, *, idempotent_replay: bool, redacted_fiel
         "kill_switch_mode": row["kill_switch_mode"],
         "latency_ms": float(row["latency_ms"]),
         "trace_id": row["trace_id"],
-        "needs_llm_triage": row["action"] != "approve",
+        "needs_llm_triage": row["action"] == "manual_review",
         "redacted_fields": redacted_fields or [],
         "created_at": row["created_at"],
     }
@@ -287,8 +288,14 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         return app.state.ctx
 
     @app.get("/metrics", include_in_schema=False)
-    def prometheus_metrics() -> Response:
+    def prometheus_metrics(request: Request) -> Response:
         c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_SERVICE, ROLE_OFFICER, ROLE_AUDITOR}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
         return Response(content=c.metrics.render_prometheus(), media_type="text/plain; version=0.0.4; charset=utf-8")
 
     @app.get("/v1/health")
@@ -314,9 +321,14 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         response: Response,
         idempotency_key_hdr: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
-        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER}))
-        t0 = time.perf_counter()
         c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        t0 = time.perf_counter()
         idem_key = (idempotency_key_hdr or req.idempotency_key or "").strip()
         if not idem_key:
             raise HTTPException(status_code=400, detail="Missing Idempotency-Key header or body.idempotency_key")
@@ -450,8 +462,13 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
 
     @app.post("/v1/risk/cases/{decision_id}/triage")
     def triage_case(decision_id: str, request: Request) -> dict[str, Any]:
-        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER}))
         c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
         with c.db_lock:
             row = c.conn.execute("SELECT * FROM decisions WHERE decision_id = ?", (decision_id,)).fetchone()
         if row is None:
@@ -500,7 +517,13 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
 
     @app.post("/v1/risk/overrides")
     def create_override(req: OverrideRequest, request: Request) -> dict[str, Any]:
-        principal = authenticate_request(request, allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}))
+        c = get_ctx()
+        principal = authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
         if req.reason_code not in ALLOWED_OVERRIDE_REASON_CODES:
             raise HTTPException(
                 status_code=422,
@@ -510,7 +533,6 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                 },
             )
         effective_reviewer = principal.subject if is_auth_required() else req.reviewer_id
-        c = get_ctx()
         with c.db_lock, immediate_tx(c.conn):
             dec = c.conn.execute(
                 "SELECT * FROM decisions WHERE decision_id = ?",
@@ -525,9 +547,13 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                     status_code=409,
                     detail="HARD_REJECT_OVERRIDE_FORBIDDEN: non-appealable P0 hard rule reject cannot be overridden.",
                 )
-            # F-06: chain old_action from the most recent override if one exists.
+            # F-06/v6.3: chain old_action ONLY from finalized (approved) overrides!
             prev_ovr = c.conn.execute(
-                "SELECT new_action FROM human_overrides WHERE decision_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                """
+                SELECT new_action FROM human_overrides
+                WHERE decision_id = ? AND pending_second_approval = 0
+                ORDER BY created_at DESC, rowid DESC LIMIT 1
+                """,
                 (req.decision_id,),
             ).fetchone()
             old_action = str(prev_ovr["new_action"]) if prev_ovr is not None else str(dec["action"])
@@ -554,7 +580,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             )
             enqueue_outbox_event(
                 c.conn,
-                event_type="OverrideApplied",
+                event_type="OverridePendingSecondApproval" if pending_second else "OverrideApplied",
                 aggregate_id=override_id,
                 payload={
                     "override_id": override_id,
@@ -580,16 +606,91 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             "created_at": created_at,
         }
 
+    @app.post("/v1/risk/overrides/{override_id}/approve-second")
+    def approve_second_override(override_id: str, request: Request) -> dict[str, Any]:
+        """Four-eyes confirmation for pending_second_approval overrides (append-only immutable ledger)."""
+        c = get_ctx()
+        principal = authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        second_actor = principal.subject if is_auth_required() else "second_risk_officer"
+        with c.db_lock, immediate_tx(c.conn):
+            orig = c.conn.execute(
+                "SELECT * FROM human_overrides WHERE override_id = ?",
+                (override_id,),
+            ).fetchone()
+            if orig is None:
+                raise HTTPException(status_code=404, detail=f"Override not found: {override_id}")
+            if int(orig["pending_second_approval"]) != 1:
+                raise HTTPException(status_code=409, detail="OVERRIDE_NOT_PENDING_SECOND_APPROVAL")
+            if is_auth_required() and str(orig["reviewer_id"]) == second_actor:
+                raise HTTPException(status_code=409, detail="FOUR_EYES_SELF_APPROVAL_FORBIDDEN")
+            marker = f"SECOND_APPROVAL:{override_id}"
+            dup = c.conn.execute(
+                "SELECT override_id FROM human_overrides WHERE decision_id = ? AND reason = ? LIMIT 1",
+                (orig["decision_id"], marker),
+            ).fetchone()
+            if dup is not None:
+                raise HTTPException(status_code=409, detail="SECOND_APPROVAL_ALREADY_RECORDED")
+            new_id = f"ovr_{uuid.uuid4().hex[:16]}"
+            created_at = datetime.now(UTC).isoformat()
+            c.conn.execute(
+                """
+                INSERT INTO human_overrides (
+                    override_id, decision_id, old_action, new_action, reviewer_id,
+                    reason_code, reason, pending_second_approval, policy_rev, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                """,
+                (
+                    new_id, orig["decision_id"], orig["old_action"], orig["new_action"],
+                    second_actor, orig["reason_code"], marker, orig["policy_rev"], created_at,
+                ),
+            )
+            enqueue_outbox_event(
+                c.conn,
+                event_type="OverrideApplied",
+                aggregate_id=new_id,
+                payload={
+                    "override_id": new_id,
+                    "original_override_id": override_id,
+                    "decision_id": str(orig["decision_id"]),
+                    "old_action": str(orig["old_action"]),
+                    "new_action": str(orig["new_action"]),
+                    "first_reviewer_id": str(orig["reviewer_id"]),
+                    "second_approver_id": second_actor,
+                    "reason_code": str(orig["reason_code"]),
+                    "pending_second_approval": False,
+                    "policy_rev": str(orig["policy_rev"]),
+                },
+            )
+        return {
+            "override_id": new_id,
+            "original_override_id": override_id,
+            "decision_id": str(orig["decision_id"]),
+            "new_action": str(orig["new_action"]),
+            "second_approver_id": second_actor,
+            "pending_second_approval": False,
+            "created_at": created_at,
+        }
+
     @app.post("/v1/risk/cases/{decision_id}/claim")
     def claim_case(decision_id: str, req: ClaimRequest, request: Request) -> dict[str, Any]:
         """Atomically acquire a time-bounded soft lock so two analysts do not double-review a gray-zone case."""
-        principal = authenticate_request(request, allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}))
+        c = get_ctx()
+        principal = authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
         actor = principal.subject if is_auth_required() else req.claimed_by
         now_ts = time.time()
         lease_end = now_ts + float(req.lease_seconds)
         now_iso = datetime.now(UTC).isoformat()
-        c = get_ctx()
-        with c.db_lock:
+        with c.db_lock, immediate_tx(c.conn):
             exists = c.conn.execute("SELECT 1 FROM decisions WHERE decision_id = ?", (decision_id,)).fetchone()
             if exists is None:
                 raise HTTPException(status_code=404, detail=f"Decision not found: {decision_id}")
@@ -623,10 +724,15 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
 
     @app.post("/v1/risk/cases/{decision_id}/release")
     def release_case(decision_id: str, request: Request) -> dict[str, Any]:
-        principal = authenticate_request(request, allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}))
-        actor = principal.subject if is_auth_required() else None
         c = get_ctx()
-        with c.db_lock:
+        principal = authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        actor = principal.subject if is_auth_required() else None
+        with c.db_lock, immediate_tx(c.conn):
             cur = c.conn.execute("SELECT claimed_by FROM case_claims WHERE decision_id = ?", (decision_id,)).fetchone()
             if cur is None:
                 return {"decision_id": decision_id, "released": False}
@@ -638,8 +744,8 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
     @app.post("/v1/risk/rule-candidates/import-archive")
     def import_archived_rule_candidates(request: Request) -> dict[str, Any]:
         """Explicitly copy read-only archived candidates into gateway_db as pending_human_approval."""
-        authenticate_request(request, allowed_roles=frozenset({ROLE_OFFICER}))
         c = get_ctx()
+        authenticate_request(request, allowed_roles=frozenset({ROLE_OFFICER}), revocation_conn=c.conn, revocation_lock=c.db_lock)
         archive_db = REPO_ROOT / "reports" / "artifacts" / "eval_harness.db"
         if not archive_db.exists():
             raise HTTPException(status_code=404, detail="eval_harness archive DB not found")
@@ -652,7 +758,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             ro_conn.close()
         imported: list[str] = []
         skipped: list[dict[str, str]] = []
-        with c.db_lock:
+        with c.db_lock, immediate_tx(c.conn):
             for r in rows:
                 exists = c.conn.execute("SELECT 1 FROM rule_candidates WHERE rule_id = ?", (r["rule_id"],)).fetchone()
                 if exists:
@@ -680,12 +786,25 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
 
     @app.post("/v1/risk/rule-candidates/{rule_id}/decide")
     def decide_rule_candidate(rule_id: str, req: RuleDecisionRequest, request: Request) -> dict[str, Any]:
-        """Human-only approve/reject transition protected by SQLite Refusal Safety + approved-immutability triggers."""
-        principal = authenticate_request(request, allowed_roles=frozenset({ROLE_OFFICER}))
-        effective_actor = principal.subject if is_auth_required() else req.decided_by
+        """Human-only approve/reject transition protected by SQLite Refusal Safety, nonces & approved-immutability."""
         c = get_ctx()
+        principal = authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        effective_actor = principal.subject if is_auth_required() else req.decided_by
         decided_at = datetime.now(UTC).isoformat()
-        with c.db_lock:
+        with c.db_lock, immediate_tx(c.conn):
+            if req.approval_nonce:
+                try:
+                    c.conn.execute(
+                        "INSERT INTO approval_nonces (nonce, rule_id, actor_sub, used_at) VALUES (?, ?, ?, ?)",
+                        (req.approval_nonce, rule_id, effective_actor, decided_at),
+                    )
+                except sqlite3.IntegrityError as exc:
+                    raise HTTPException(status_code=409, detail="APPROVAL_NONCE_REPLAY") from exc
             row = c.conn.execute("SELECT * FROM rule_candidates WHERE rule_id = ?", (rule_id,)).fetchone()
             if row is None:
                 raise HTTPException(
@@ -715,8 +834,15 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
     @app.post("/v1/platform/circuit-breakers/evaluate")
     def run_circuit_breakers(request: Request, apply_override: bool = False, window_minutes: int = 15) -> dict[str, Any]:
         """Evaluate P0 15m circuit breakers from kill_switch.yaml and optionally trip runtime degradation."""
-        authenticate_request(request, allowed_roles=frozenset({ROLE_OFFICER, ROLE_AUDITOR}))
         c = get_ctx()
+        principal = authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_OFFICER, ROLE_AUDITOR}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        if apply_override and principal.role != ROLE_OFFICER:
+            raise HTTPException(status_code=403, detail="FORBIDDEN_ROLE: apply_override requires risk_officer")
         cur_mode, cur_llm = c.read_kill_switch()
         res = evaluate_circuit_breakers(
             c.conn,
@@ -736,16 +862,26 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
     @app.post("/v1/platform/rules/evaluate-zen")
     def evaluate_rules_via_zen(features: dict[str, Any], request: Request) -> dict[str, Any]:
         """Evaluate active approved hard rules via open-source Rust-backed GoRules ZenEngine (MIT)."""
-        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}))
         c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
         adapter = c.get_zen_adapter()
         hits = adapter.evaluate(features)
         return {"engine": "gorules/zen (MIT)", "hits": hits, "n_hits": len(hits)}
 
     @app.post("/v1/platform/outbox/dispatch")
     def trigger_outbox_dispatch(request: Request, limit: int = 20) -> dict[str, Any]:
-        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_OFFICER}))
         c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_SERVICE, ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
         return dispatch_pending_outbox(c.conn, c.db_lock, limit=max(1, min(limit, 100)))
 
     return app

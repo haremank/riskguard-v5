@@ -4,6 +4,7 @@ Prevents wasted bureau hard-pull fees and protects applicant credit reports on e
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
@@ -67,6 +68,23 @@ def run_origination_waterfall(
     min_limit: float = 500.0,
 ) -> OriginationDecision:
     """Execute staged credit origination keeping zero bureau pulls on knockout or fraud fast-reject."""
+    # Fail-Closed guard: reject NaN/Inf numeric inputs before any comparison can silently pass.
+    if not all(
+        math.isfinite(float(x))
+        for x in (req.fraud_score, req.requested_limit, req.monthly_income, req.existing_monthly_debt)
+    ):
+        return OriginationDecision(
+            action="manual_review",
+            approved_limit=0.0,
+            apr=None,
+            dti_post_loan=None,
+            counteroffer_limit=None,
+            soft_pull_called=False,
+            hard_pull_called=False,
+            stage_terminated="S0_INVALID_NUMERIC_INPUT",
+            internal_reason_codes=["INVALID_NUMERIC_INPUT"],
+        )
+
     # Stage 1: Zero-cost knockout policy
     if req.knockout_reasons:
         return OriginationDecision(
@@ -98,6 +116,18 @@ def run_origination_waterfall(
     # Stage 3: Soft pull pre-qualification
     soft = bureau.soft_pull(req.applicant_token)
     pd_soft = float(soft.get("pd_12m", 0.10))
+    if not math.isfinite(pd_soft):
+        return OriginationDecision(
+            action="manual_review",
+            approved_limit=0.0,
+            apr=None,
+            dti_post_loan=None,
+            counteroffer_limit=None,
+            soft_pull_called=True,
+            hard_pull_called=False,
+            stage_terminated="S3_INVALID_PD_SOFT",
+            internal_reason_codes=["INVALID_NUMERIC_INPUT"],
+        )
     if pd_soft >= 0.25:
         return OriginationDecision(
             action="decline",
@@ -129,6 +159,18 @@ def run_origination_waterfall(
 
     hard = bureau.hard_pull(req.applicant_token, consent_granted=True)
     pd_12m = float(hard.get("pd_12m", pd_soft))
+    if not math.isfinite(pd_12m):
+        return OriginationDecision(
+            action="manual_review",
+            approved_limit=0.0,
+            apr=None,
+            dti_post_loan=None,
+            counteroffer_limit=None,
+            soft_pull_called=True,
+            hard_pull_called=True,
+            stage_terminated="S4_INVALID_PD_HARD",
+            internal_reason_codes=["INVALID_NUMERIC_INPUT"],
+        )
     apr = _risk_based_apr(pd_12m)
 
     # Stage 5: Affordability (DTI) & Risk-Based Pricing / Counteroffer
@@ -150,6 +192,13 @@ def run_origination_waterfall(
         )
 
     # Compute maximum affordable counteroffer limit instead of naive 50% haircut.
+    dti_exceeded = dti_req > max_dti
+    pd_elevated = pd_12m >= 0.18
+    co_reasons = []
+    if dti_exceeded:
+        co_reasons.append("DTI_EXCEEDS_POLICY_LIMIT")
+    if pd_elevated:
+        co_reasons.append("HIGH_DELINQUENCY_RISK")
     headroom = max_dti * inc - req.existing_monthly_debt
     if headroom > 0 and pd_12m < 0.22:
         unit_pmt = _estimate_monthly_payment(1.0, apr, req.annual_term_months)
@@ -164,11 +213,18 @@ def run_origination_waterfall(
                 counteroffer_limit=round(affordable, 2),
                 soft_pull_called=True,
                 hard_pull_called=True,
-                stage_terminated="S5_COUNTEROFFER_DTI",
-                internal_reason_codes=["DTI_EXCEEDS_POLICY_LIMIT"],
+                stage_terminated="S5_COUNTEROFFER_DTI" if dti_exceeded else "S5_COUNTEROFFER_PD",
+                internal_reason_codes=co_reasons or ["HIGH_DELINQUENCY_RISK"],
                 pd_12m=pd_12m,
             )
 
+    decline_reasons = (
+        ["DTI_EXCEEDS_POLICY_LIMIT", "INSUFFICIENT_INCOME_CAPACITY"]
+        if dti_exceeded
+        else ["HIGH_DELINQUENCY_RISK"]
+    )
+    if dti_exceeded and pd_elevated:
+        decline_reasons = ["HIGH_DELINQUENCY_RISK", "DTI_EXCEEDS_POLICY_LIMIT", "INSUFFICIENT_INCOME_CAPACITY"]
     return OriginationDecision(
         action="decline",
         approved_limit=0.0,
@@ -177,7 +233,7 @@ def run_origination_waterfall(
         counteroffer_limit=None,
         soft_pull_called=True,
         hard_pull_called=True,
-        stage_terminated="S5_AFFORDABILITY_DECLINE",
-        internal_reason_codes=["DTI_EXCEEDS_POLICY_LIMIT", "INSUFFICIENT_INCOME_CAPACITY"],
+        stage_terminated="S5_AFFORDABILITY_DECLINE" if dti_exceeded else "S5_CREDIT_RISK_DECLINE",
+        internal_reason_codes=decline_reasons,
         pd_12m=pd_12m,
     )
