@@ -1,0 +1,62 @@
+schema_version: "1.0"
+dataset_id: "baf"
+display_name: "Feedzai Bank Account Fraud (BAF) Base"
+domain: "account_fraud"
+description: "NeurIPS 2022 synthetic bank account opening fraud benchmark (1M rows x 32 cols, discrete month 0-7)."
+source:
+  kind: "parquet"
+  paths:
+    - "data/Base.parquet"
+    - "data/Base.csv"
+  cached_parquet: "data/Base.parquet"
+roles:
+  target_col: "fraud_bool"
+  period_col: "month"
+  amount_col: "proposed_credit_limit"
+  protected_attrs: ["customer_age"]
+  sensitive_reason_exclude_cols: ["customer_age", "income", "employment_status", "limit_to_income_proxy"]
+  categorical_cols: ["payment_type", "employment_status", "housing_status", "source", "device_os"]
+  constant_drop_cols: ["device_fraud_count"]
+  required_cols:
+    - "fraud_bool"
+    - "month"
+    - "customer_age"
+    - "income"
+    - "credit_risk_score"
+    - "proposed_credit_limit"
+    - "name_email_similarity"
+    - "payment_type"
+    - "employment_status"
+    - "housing_status"
+    - "source"
+    - "device_os"
+missing_sentinels:
+  neg_one_cols:
+    - "prev_address_months_count"
+    - "current_address_months_count"
+    - "bank_months_count"
+    - "session_length_in_minutes"
+    - "device_distinct_emails_8w"
+  neg_as_missing_cols:
+    - "intended_balcon_amount"
+  dp_clamp_zero_cols:
+    - "velocity_6h"
+label_maturity:
+  maturity_window_days: 60
+  embargo_days: 0
+  censor_incomplete_tail: false
+split:
+  strategy: "explicit_period"
+  has_temporal_axis: true
+  time_unit: "months"
+  train_periods: [0, 1, 2, 3]
+  val_period: 4
+  cal_period: 5
+  sandbox_period: 6
+  blind_period: 7
+  min_positives_cal: 500
+  locked_blind_report: "reports/m7_blind_test_result.json"
+reference_reports:
+  - "reports/stage1_training_report.json"
+  - "reports/stage2_eval_report.json"
+  - "reports/m7_blind_test_result.json"

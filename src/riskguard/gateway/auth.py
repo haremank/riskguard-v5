@@ -48,21 +48,24 @@ def _extract_bearer(request: Request) -> str | None:
 
 
 def _resolve_verification_keys(alg: str, header: dict[str, Any]) -> list[str]:
-    """Resolve candidate JWT verification keys supporting kid + CURRENT/PREVIOUS rotation."""
-    if alg == "RS256":
-        pub = os.environ.get("RISKGUARD_JWT_PUBLIC_KEY", "").strip()
-        return [pub] if pub else []
+    """Resolve candidate JWT verification keys supporting strict kid matching + CURRENT/PREVIOUS rotation."""
     kid = str(header.get("kid") or "").strip()
-    cur = os.environ.get("RISKGUARD_JWT_SECRET_CURRENT", "").strip() or os.environ.get("RISKGUARD_JWT_SECRET", "").strip()
-    prev = os.environ.get("RISKGUARD_JWT_SECRET_PREVIOUS", "").strip()
     cur_kid = os.environ.get("RISKGUARD_JWT_KID_CURRENT", "").strip()
     prev_kid = os.environ.get("RISKGUARD_JWT_KID_PREVIOUS", "").strip()
-    if kid and cur_kid and kid == cur_kid and cur:
-        return [cur]
-    if kid and prev_kid and kid == prev_kid and prev:
-        return [prev]
-    keys = [k for k in (cur, prev) if k]
-    return keys
+    if alg == "RS256":
+        cur = os.environ.get("RISKGUARD_JWT_PUBLIC_KEY_CURRENT", "").strip() or os.environ.get("RISKGUARD_JWT_PUBLIC_KEY", "").strip()
+        prev = os.environ.get("RISKGUARD_JWT_PUBLIC_KEY_PREVIOUS", "").strip()
+    else:
+        cur = os.environ.get("RISKGUARD_JWT_SECRET_CURRENT", "").strip() or os.environ.get("RISKGUARD_JWT_SECRET", "").strip()
+        prev = os.environ.get("RISKGUARD_JWT_SECRET_PREVIOUS", "").strip()
+    if kid and (cur_kid or prev_kid):
+        if cur_kid and kid == cur_kid and cur:
+            return [cur]
+        if prev_kid and kid == prev_kid and prev:
+            return [prev]
+        # Fail closed on unknown kid when key IDs are configured.
+        return []
+    return [k for k in (cur, prev) if k]
 
 
 def revoke_jti(conn: sqlite3.Connection, jti: str, exp_ts: float, reason: str = "manual_revoke") -> None:
@@ -127,12 +130,22 @@ def authenticate_request(
 
     keys = _resolve_verification_keys(alg, header)
     if not keys:
+        if str(header.get("kid") or "").strip() and (
+            os.environ.get("RISKGUARD_JWT_KID_CURRENT", "").strip()
+            or os.environ.get("RISKGUARD_JWT_KID_PREVIOUS", "").strip()
+        ):
+            raise HTTPException(status_code=401, detail="INVALID_JWT_KID")
         raise HTTPException(status_code=503, detail="AUTH_MISCONFIGURED: missing JWT verification key")
 
     audience = os.environ.get("RISKGUARD_JWT_AUDIENCE") or None
     issuer = os.environ.get("RISKGUARD_JWT_ISSUER") or None
+    require_jti = (
+        os.environ.get("RISKGUARD_JWT_REQUIRE_JTI", "false").strip().lower() in ("1", "true", "yes", "on")
+        or revocation_conn is not None
+    )
+    req_claims = ["exp", "sub", "role"] + (["jti"] if require_jti else [])
     options: dict[str, Any] = {
-        "require": ["exp", "sub", "role"],
+        "require": req_claims,
         "verify_exp": True,
         "verify_nbf": True,
         "verify_aud": audience is not None,

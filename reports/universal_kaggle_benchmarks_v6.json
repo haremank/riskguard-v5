@@ -1,0 +1,296 @@
+{
+  "generated_at": "2027-01-01T11:18:00+00:00",
+  "benchmarks": {
+    "gmsc": {
+      "domain": "credit_underwriting",
+      "split_mode": "cross_sectional_iid_only",
+      "evaluation_validity": "CROSS_SECTIONAL_IID_ONLY",
+      "oot_metrics_applicable": false,
+      "n_total": 150000,
+      "n_features": 9,
+      "protected_attrs_excluded": [
+        "age"
+      ],
+      "schema_sha256": "080a58977202641164c3bf8440113e74499b329489e5efa1dd4b2a53df0ec9a9",
+      "model_meta": {
+        "best_iteration": 56,
+        "scale_pos_weight": 13.9619,
+        "platt_a": 1.217521,
+        "platt_b": -2.426048
+      },
+      "metrics_val": {
+        "roc_auc": 0.865738,
+        "pr_auc": 0.400194,
+        "ks": 0.577901,
+        "recall_at_1pct_fpr": 0.209441,
+        "recall_at_5pct_fpr": 0.484043,
+        "ece_15bin": 0.006063
+      },
+      "metrics_sandbox": {
+        "roc_auc": 0.857269,
+        "pr_auc": 0.379401,
+        "ks": 0.559547,
+        "recall_at_1pct_fpr": 0.177645,
+        "recall_at_5pct_fpr": 0.487026,
+        "ece_15bin": 0.006791
+      },
+      "mondrian_cp_sandbox": {
+        "q0": 0.260365,
+        "q1": 0.973101,
+        "marginal_coverage": 0.948667,
+        "class0_coverage": 0.952636,
+        "class1_coverage": 0.893214,
+        "gray_zone_rate": 0.352,
+        "empty_set_rate": 0.0
+      },
+      "gini_stability": "NOT_APPLICABLE_NO_TEMPORAL_AXIS",
+      "blind_eval": {
+        "split_name": "blind_holdout_iid",
+        "n_rows": 15000,
+        "n_pos": 1003,
+        "pos_rate": 0.066867,
+        "metrics": {
+          "roc_auc": 0.861284,
+          "pr_auc": 0.380636,
+          "ks": 0.578074,
+          "recall_at_1pct_fpr": 0.18345,
+          "recall_at_5pct_fpr": 0.482552,
+          "ece_15bin": 0.005716
+        },
+        "cost_grid": {
+          "r_10": {
+            "tau": 0.090909,
+            "recall": 0.733799,
+            "fpr": 0.168107,
+            "norm_cost_per_row": 0.334867
+          },
+          "r_20": {
+            "tau": 0.047619,
+            "recall": 0.84347,
+            "fpr": 0.286204,
+            "norm_cost_per_row": 0.4764
+          },
+          "r_50": {
+            "tau": 0.019608,
+            "recall": 0.921236,
+            "fpr": 0.457955,
+            "norm_cost_per_row": 0.690667
+          }
+        },
+        "top_2pct": {
+          "k": 300,
+          "precision_at_k": 0.58,
+          "recall_at_k": 0.17348,
+          "alerts_per_fraud": 1.72
+        },
+        "mondrian_cp": {
+          "marginal_coverage": 0.947267,
+          "class0_coverage": 0.950918,
+          "class1_coverage": 0.896311,
+          "gray_zone_rate": 0.351333,
+          "empty_set_rate": 0.0
+        }
+      },
+      "entity_overlap_train_sandbox": null
+    },
+    "ieee_cis": {
+      "domain": "tx_fraud",
+      "split_mode": "event_time_with_embargo",
+      "evaluation_validity": "CAUSAL_TEMPORAL_OOT",
+      "oot_metrics_applicable": true,
+      "n_total": 590540,
+      "n_features": 77,
+      "protected_attrs_excluded": [],
+      "schema_sha256": "1777ac93e27bea4d317def62bdb220db70e0a74bd90c7b98ce810f35282d2ec6",
+      "model_meta": {
+        "best_iteration": 300,
+        "scale_pos_weight": 28.4018,
+        "platt_a": 1.117124,
+        "platt_b": -2.649367
+      },
+      "metrics_val": {
+        "roc_auc": 0.904856,
+        "pr_auc": 0.541796,
+        "ks": 0.651116,
+        "recall_at_1pct_fpr": 0.439548,
+        "recall_at_5pct_fpr": 0.629096,
+        "ece_15bin": 0.001532
+      },
+      "metrics_sandbox": {
+        "roc_auc": 0.887827,
+        "pr_auc": 0.475931,
+        "ks": 0.62144,
+        "recall_at_1pct_fpr": 0.405476,
+        "recall_at_5pct_fpr": 0.568449,
+        "ece_15bin": 0.006615
+      },
+      "mondrian_cp_sandbox": {
+        "q0": 0.099522,
+        "q1": 0.987203,
+        "marginal_coverage": 0.939214,
+        "class0_coverage": 0.940073,
+        "class1_coverage": 0.911343,
+        "gray_zone_rate": 0.297109,
+        "empty_set_rate": 0.0
+      },
+      "gini_stability": {
+        "gini_stability": 0.113514,
+        "mean_gini": 0.791907,
+        "slope": -0.007577,
+        "falling_rate": -0.007577,
+        "residual_std": 0.023284,
+        "low_period_count_warning": false
+      },
+      "blind_eval": {
+        "split_name": "blind_oot",
+        "n_rows": 55857,
+        "n_pos": 2110,
+        "pos_rate": 0.037775,
+        "metrics": {
+          "roc_auc": 0.891453,
+          "pr_auc": 0.488991,
+          "ks": 0.626221,
+          "recall_at_1pct_fpr": 0.400948,
+          "recall_at_5pct_fpr": 0.577251,
+          "ece_15bin": 0.004763
+        },
+        "cost_grid": {
+          "r_10": {
+            "tau": 0.090909,
+            "recall": 0.636493,
+            "fpr": 0.066999,
+            "norm_cost_per_row": 0.201783
+          },
+          "r_20": {
+            "tau": 0.047619,
+            "recall": 0.750237,
+            "fpr": 0.125923,
+            "norm_cost_per_row": 0.309863
+          },
+          "r_50": {
+            "tau": 0.019608,
+            "recall": 0.863033,
+            "fpr": 0.259828,
+            "norm_cost_per_row": 0.50871
+          }
+        },
+        "top_2pct": {
+          "k": 1117,
+          "precision_at_k": 0.697404,
+          "recall_at_k": 0.369194,
+          "alerts_per_fraud": 1.43
+        },
+        "mondrian_cp": {
+          "marginal_coverage": 0.938665,
+          "class0_coverage": 0.939773,
+          "class1_coverage": 0.910427,
+          "gray_zone_rate": 0.295737,
+          "empty_set_rate": 0.0
+        }
+      },
+      "entity_overlap_train_sandbox": 3188
+    },
+    "ulb_cc": {
+      "domain": "tx_fraud",
+      "split_mode": "event_time_with_embargo",
+      "evaluation_validity": "CAUSAL_TEMPORAL_OOT",
+      "oot_metrics_applicable": true,
+      "n_total": 284807,
+      "n_features": 29,
+      "protected_attrs_excluded": [],
+      "schema_sha256": "8e886c1b4234a785c2da1c6940d81697304a892f87c8e291d8d4797319cfa0cd",
+      "model_meta": {
+        "best_iteration": 40,
+        "scale_pos_weight": 446.5543,
+        "platt_a": 3e-06,
+        "platt_b": -7.578622
+      },
+      "metrics_val": {
+        "roc_auc": 0.955457,
+        "pr_auc": 0.375002,
+        "ks": 0.844578,
+        "recall_at_1pct_fpr": 0.571429,
+        "recall_at_5pct_fpr": 0.714286,
+        "ece_15bin": 0.000157
+      },
+      "metrics_sandbox": {
+        "roc_auc": 0.911882,
+        "pr_auc": 0.555458,
+        "ks": 0.718865,
+        "recall_at_1pct_fpr": 0.575,
+        "recall_at_5pct_fpr": 0.6,
+        "ece_15bin": 0.000733
+      },
+      "mondrian_cp_sandbox": {
+        "q0": 0.000721,
+        "q1": 0.999601,
+        "marginal_coverage": 0.94953,
+        "class0_coverage": 0.949529,
+        "class1_coverage": 0.95,
+        "gray_zone_rate": 0.505103,
+        "empty_set_rate": 0.0
+      },
+      "gini_stability": {
+        "gini_stability": -2.33099,
+        "mean_gini": 0.869453,
+        "slope": -0.035991,
+        "falling_rate": -0.035991,
+        "residual_std": 0.066409,
+        "low_period_count_warning": false
+      },
+      "blind_eval": {
+        "split_name": "blind_oot",
+        "n_rows": 20757,
+        "n_pos": 12,
+        "pos_rate": 0.000578,
+        "metrics": {
+          "roc_auc": 0.85093,
+          "pr_auc": 0.382631,
+          "ks": 0.643083,
+          "recall_at_1pct_fpr": 0.416667,
+          "recall_at_5pct_fpr": 0.666667,
+          "ece_15bin": 0.000147
+        },
+        "cost_grid": {
+          "r_10": {
+            "tau": 0.090909,
+            "recall": 0.333333,
+            "fpr": 0.000145,
+            "norm_cost_per_row": 0.003999
+          },
+          "r_20": {
+            "tau": 0.047619,
+            "recall": 0.333333,
+            "fpr": 0.000145,
+            "norm_cost_per_row": 0.007853
+          },
+          "r_50": {
+            "tau": 0.019608,
+            "recall": 0.333333,
+            "fpr": 0.000145,
+            "norm_cost_per_row": 0.019415
+          }
+        },
+        "top_2pct": {
+          "k": 415,
+          "precision_at_k": 0.012048,
+          "recall_at_k": 0.416667,
+          "alerts_per_fraud": 83.0
+        },
+        "mondrian_cp": {
+          "marginal_coverage": 0.956352,
+          "class0_coverage": 0.956423,
+          "class1_coverage": 0.833333,
+          "gray_zone_rate": 0.465674,
+          "empty_set_rate": 0.0
+        }
+      },
+      "entity_overlap_train_sandbox": null
+    }
+  },
+  "notes": [
+    "Feedzai BAF locked report reports/m7_blind_test_result.json was NOT modified.",
+    "ULB Credit Card Fraud revealed two real-world lessons: Time col switches to 1e+05 (fixed via dtype_overrides) and scale_pos_weight=446.55 with n_pos_val=28 collapsed Platt slope (platt_a=3e-6), reported honestly without post-hoc blind-set tuning.",
+    "Give Me Some Credit lacks a timestamp axis and is honestly downgraded to cross_sectional_iid_only (OOT/Gini Stability = NOT_APPLICABLE)."
+  ]
+}

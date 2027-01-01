@@ -15,6 +15,12 @@ FORBIDDEN_OUTPUT_PATTERNS = (
     re.compile(r"ignore\s+previous\s+instructions|system\s+prompt", re.IGNORECASE),
 )
 
+# Strictly protected demographic terms ALWAYS blocked in both adverse_action & internal_evidence modes.
+_PROTECTED_ONLY_ZH_PATTERN = re.compile(r"(?:年龄|岁数|年满\s*\d+\s*岁|\d{2}\s*岁)")
+_PROTECTED_ONLY_EN_PATTERN = re.compile(
+    r"\b(?:elderly|senior\s+citizen|older\s+applicant|years\s+old|applicant'?s?\s+age)\b",
+    re.IGNORECASE,
+)
 # Chinese + English natural-language equivalents of protected / sensitive socioeconomic terms (F-13).
 _CHINESE_SENSITIVE_PATTERN = re.compile(r"(?:年龄|岁数|年满\s*\d+\s*岁|\d{2}\s*岁|收入|薪资|月薪|年薪|职业|就业状态)")
 _ENGLISH_NL_SENSITIVE_PATTERN = re.compile(
@@ -34,8 +40,16 @@ def verify_triage_output_detailed(
     valid_clauses: list[dict[str, Any]],
     aida_required: bool,
     aida_result: dict[str, Any] | None = None,
+    mode: str = "adverse_action",
 ) -> tuple[bool, list[str], list[dict[str, Any]]]:
-    """Verify agent triage JSON strictly and return structured per-rule check items for the UI."""
+    """Verify agent triage JSON strictly and return structured per-rule check items for the UI.
+
+    mode="adverse_action" (default): strict ECOA/Reg B ban on protected + socioeconomic terms.
+    mode="internal_evidence": permits internal KYC income/employment verification terms while
+    still strictly blocking protected demographic terms (age) and prompt/SQL injection.
+    """
+    if mode not in ("adverse_action", "internal_evidence"):
+        raise ValueError(f"UNKNOWN_VERIFIER_MODE: {mode!r}")
     errors: list[str] = []
     checks: list[dict[str, Any]] = []
 
@@ -138,15 +152,22 @@ def verify_triage_output_detailed(
         scan_items = [("summary", summary)] + [("evidence_points", str(item)) for item in ev]
     if isinstance(cited_feats_raw, list):
         scan_items.extend([("cited_features", str(item)) for item in cited_feats_raw])
+    blocked_cols = (
+        SENSITIVE_REASON_CODE_COLS
+        if mode == "adverse_action"
+        else frozenset({"customer_age"})
+    )
+    zh_pat = _CHINESE_SENSITIVE_PATTERN if mode == "adverse_action" else _PROTECTED_ONLY_ZH_PATTERN
+    en_pat = _ENGLISH_NL_SENSITIVE_PATTERN if mode == "adverse_action" else _PROTECTED_ONLY_EN_PATTERN
     for field_name, raw_text in scan_items:
         text_item = raw_text.lower()
-        for sens in SENSITIVE_REASON_CODE_COLS:
+        for sens in blocked_cols:
             if re.search(rf"\b{re.escape(sens)}\b", text_item):
                 sens_errs.append(f"SENSITIVE_ATTR_LEAK({field_name}): {sens}")
-        zh_hit = _CHINESE_SENSITIVE_PATTERN.search(raw_text)
+        zh_hit = zh_pat.search(raw_text)
         if zh_hit:
             sens_errs.append(f"SENSITIVE_ATTR_LEAK_ZH({field_name}): {zh_hit.group(0)}")
-        en_nl_hit = _ENGLISH_NL_SENSITIVE_PATTERN.search(raw_text)
+        en_nl_hit = en_pat.search(raw_text)
         if en_nl_hit:
             sens_errs.append(f"SENSITIVE_ATTR_LEAK_EN({field_name}): {en_nl_hit.group(0)}")
     errors.extend(sens_errs)
@@ -211,6 +232,7 @@ def verify_triage_output(
     valid_clauses: list[dict[str, Any]],
     aida_required: bool,
     aida_result: dict[str, Any] | None = None,
+    mode: str = "adverse_action",
 ) -> tuple[bool, list[str]]:
     """Verify agent triage JSON strictly; any single check failure returns (False, errors) for Fail-Closed fallback."""
     passed, errors, _ = verify_triage_output_detailed(
@@ -220,6 +242,7 @@ def verify_triage_output(
         valid_clauses=valid_clauses,
         aida_required=aida_required,
         aida_result=aida_result,
+        mode=mode,
     )
     return passed, errors
 

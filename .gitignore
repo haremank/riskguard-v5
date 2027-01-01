@@ -20,6 +20,8 @@ data/*.zip
 data/*.gz
 data/baf_variants/
 data/ieee*/
+data/ulb/
+data/gmsc/
 research/kaggle_refs/
 *.db
 *.db-wal

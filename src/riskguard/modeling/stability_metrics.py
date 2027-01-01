@@ -44,6 +44,7 @@ def compute_gini_stability(
     uniq = sorted(np.unique(p).tolist())
     gini_by_period: list[dict[str, Any]] = []
     ys: list[float] = []
+    xs: list[float] = []
     for t in uniq:
         mask = p == t
         if np.unique(y[mask]).size < 2:
@@ -51,6 +52,7 @@ def compute_gini_stability(
         auc = float(roc_auc_score(y[mask], s[mask]))
         g = 2.0 * auc - 1.0
         gini_by_period.append({"period": int(t), "auc": round(auc, 6), "gini": round(g, 6), "n": int(mask.sum())})
+        xs.append(float(t))
         ys.append(g)
 
     if len(ys) < 2:
@@ -61,10 +63,12 @@ def compute_gini_stability(
             "slope": 0.0,
             "falling_rate": 0.0,
             "residual_std": 0.0,
+            "low_period_count_warning": True,
             "by_period": gini_by_period,
         }
 
-    x = np.arange(len(ys), dtype=np.float64)
+    x = np.asarray(xs, dtype=np.float64)
+    x = x - x[0]
     y_arr = np.asarray(ys, dtype=np.float64)
     slope, intercept = np.polyfit(x, y_arr, 1)
     y_hat = slope * x + intercept
@@ -77,6 +81,7 @@ def compute_gini_stability(
         "slope": round(float(slope), 6),
         "falling_rate": round(falling_rate, 6),
         "residual_std": round(res_std, 6),
+        "low_period_count_warning": len(ys) < 6,
         "by_period": gini_by_period,
     }
 

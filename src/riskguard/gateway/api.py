@@ -27,7 +27,7 @@ from riskguard.data.shared_features import (
     compute_feature_sha256,
     transform_single_row,
 )
-from riskguard.db import connect_audit_db
+from riskguard.db import connect_audit_db, immediate_tx
 from riskguard.gateway.auth import (
     ROLE_ANALYST,
     ROLE_AUDITOR,
@@ -112,6 +112,7 @@ class GatewayContext:
         self.triage_runner = triage_runner
         self.metrics = PlatformMetrics()
         self._cfg_cache: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}
+        self._zen_cache: tuple[tuple[int, int], ZenRuleEngineAdapter] | None = None
         self._cfg_lock = threading.RLock()
         self._runtime_override_mode: KillSwitchMode | None = None
         self._runtime_override_llm: bool | None = None
@@ -145,6 +146,17 @@ class GatewayContext:
     def read_rules(self) -> dict[str, Any]:
         return self._read_yaml_cached(self.rules_path)
 
+    def get_zen_adapter(self) -> ZenRuleEngineAdapter:
+        """Return mtime/size-cached GoRules ZenEngine adapter (avoids recompiling JDM per request)."""
+        st = self.rules_path.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+        with self._cfg_lock:
+            if self._zen_cache is not None and self._zen_cache[0] == sig:
+                return self._zen_cache[1]
+            adapter = ZenRuleEngineAdapter(self._read_yaml_cached(self.rules_path))
+            self._zen_cache = (sig, adapter)
+            return adapter
+
 
 def _build_default_triage_runner(
     champion: PDOScorecard,
@@ -171,31 +183,13 @@ def load_default_context(
     db_path: str | pathlib.Path | None = None,
     frozen_policy_path: pathlib.Path | None = None,
 ) -> GatewayContext:
+    from riskguard.gateway.replay_cli import load_policy_bundle
+
     env_fp = os.environ.get("RISKGUARD_POLICY_PATH", "").strip()
     v2_path = REPO_ROOT / "reports" / "frozen_policy_m6_v2.json"
     v1_path = REPO_ROOT / "reports" / "frozen_policy_m6.json"
     fp_path = frozen_policy_path or (pathlib.Path(env_fp) if env_fp else (v2_path if v2_path.exists() else v1_path))
-    fp = json.loads(fp_path.read_text(encoding="utf-8"))
-    champion = PDOScorecard.load(REPO_ROOT / fp["champion_path"])
-    challenger = MonotoneLightGBMChallenger.load(REPO_ROOT / fp["challenger_dir"])
-    policy = PolicyParams(
-        tau_rej=float(fp["tau_rej"]),
-        tau_rev=float(fp["tau_rev"]),
-        tau_step=float(fp["tau_step"]),
-        q0=float(fp["q0"]),
-        q1=float(fp["q1"]),
-        min_product_limit=float(fp["min_product_limit"]),
-        step_up_limit_multiplier=float(fp["step_up_limit_multiplier"]),
-        model_version=str(fp["model_version"]),
-        policy_version=str(fp["policy_version"]),
-        prompt_version=str(fp.get("prompt_version", "prompt-triage-v2")),
-        cp_gray_zone_triggers_step_up=bool(fp.get("cp_gray_zone_triggers_step_up", True)),
-        champion_tau_rej=float(fp["champion_tau_rej"]) if fp.get("champion_tau_rej") is not None else None,
-        champion_tau_rev=float(fp["champion_tau_rev"]) if fp.get("champion_tau_rev") is not None else None,
-        champion_tau_step=float(fp["champion_tau_step"]) if fp.get("champion_tau_step") is not None else None,
-        champion_q0=float(fp["champion_q0"]) if fp.get("champion_q0") is not None else None,
-        champion_q1=float(fp["champion_q1"]) if fp.get("champion_q1") is not None else None,
-    )
+    champion, challenger, policy, _ = load_policy_bundle(fp_path)
     target_db = db_path or (REPO_ROOT / "reports" / "artifacts" / "riskguard_audit.db")
     ctx = GatewayContext(
         db_path=target_db,
@@ -250,14 +244,27 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next: Callable[..., Any]) -> Response:
-        # Loopback Origin CSRF guard on all mutating HTTP verbs.
+        # Configurable Origin CSRF guard on mutating HTTP verbs (defaults to loopback).
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             origin = request.headers.get("origin")
             if origin:
+                extra_origins = {
+                    h.strip().lower()
+                    for h in os.environ.get("RISKGUARD_ALLOWED_ORIGINS", "").split(",")
+                    if h.strip()
+                }
+                allowed_hosts = _LOOPBACK_HOSTS | extra_origins
                 origin_host = (urlparse(origin).hostname or "").lower()
-                if origin_host not in _LOOPBACK_HOSTS:
+                if origin_host not in allowed_hosts:
                     return JSONResponse(status_code=403, content={"detail": "CSRF_ORIGIN_BLOCKED"})
-        resp = await call_next(request)
+        try:
+            resp = await call_next(request)
+        except Exception:
+            if app.state.ctx is not None:
+                app.state.ctx.metrics.http_errors_total.inc()
+            raise
+        if resp.status_code >= 500 and app.state.ctx is not None:
+            app.state.ctx.metrics.http_errors_total.inc()
         resp.headers["X-Content-Type-Options"] = "nosniff"
         resp.headers["X-Frame-Options"] = "DENY"
         resp.headers["Referrer-Policy"] = "no-referrer"
@@ -369,7 +376,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         raw_lim = transformed.get("proposed_credit_limit")
         amount_proxy = float(raw_lim) if isinstance(raw_lim, (int, float)) and not isinstance(raw_lim, bool) and math.isfinite(float(raw_lim)) else None
         try:
-            with c.db_lock:
+            with c.db_lock, immediate_tx(c.conn):
                 c.conn.execute(
                     """
                     INSERT INTO decisions (
@@ -504,7 +511,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             )
         effective_reviewer = principal.subject if is_auth_required() else req.reviewer_id
         c = get_ctx()
-        with c.db_lock:
+        with c.db_lock, immediate_tx(c.conn):
             dec = c.conn.execute(
                 "SELECT * FROM decisions WHERE decision_id = ?",
                 (req.decision_id,),
@@ -731,7 +738,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         """Evaluate active approved hard rules via open-source Rust-backed GoRules ZenEngine (MIT)."""
         authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR}))
         c = get_ctx()
-        adapter = ZenRuleEngineAdapter(c.read_rules())
+        adapter = c.get_zen_adapter()
         hits = adapter.evaluate(features)
         return {"engine": "gorules/zen (MIT)", "hits": hits, "n_hits": len(hits)}
 

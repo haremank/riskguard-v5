@@ -1,0 +1,33 @@
+schema_version: "1.0"
+dataset_id: "ieee_cis"
+display_name: "IEEE-CIS Transaction Fraud"
+domain: "tx_fraud"
+description: "Vesta e-commerce transaction fraud (590,540 rows, joined train_transaction + train_identity, TransactionDT causal split)."
+source:
+  kind: "multi_table_join"
+  paths:
+    - "data/ieee/ieee_joined.parquet"
+    - "data/ieee/train_transaction.csv"
+    - "data/ieee/train_identity.csv"
+  cached_parquet: "data/ieee/ieee_joined.parquet"
+  join_keys: ["TransactionID"]
+roles:
+  target_col: "isFraud"
+  entity_id_col: "card1"
+  event_time_col: "TransactionDT"
+  amount_col: "TransactionAmt"
+  categorical_cols: ["ProductCD", "card4", "card6", "P_emaildomain", "R_emaildomain", "M1", "M2", "M3", "M4", "M6", "DeviceType", "id_30", "id_31"]
+  required_cols: ["TransactionID", "isFraud", "TransactionDT", "TransactionAmt", "ProductCD", "card1"]
+label_maturity:
+  maturity_window_days: 30
+  embargo_days: 1
+  censor_incomplete_tail: false
+split:
+  strategy: "event_time_with_embargo"
+  has_temporal_axis: true
+  time_unit: "seconds"
+  fractions: [0.54, 0.16, 0.15, 0.05, 0.10]
+  min_positives_cal: 200
+  embargo_seconds: 86400.0
+reference_reports:
+  - "reports/ieee_cis_stage2_report.json"

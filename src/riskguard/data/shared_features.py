@@ -136,22 +136,46 @@ def compute_feature_sha256(features: dict[str, Any]) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
-def _parse_optional_float(val: Any) -> float:
+def _parse_optional_float(val: Any, *, strict: bool = True) -> float:
     if val is None:
         return float("nan")
-    fval = float(val)
-    return fval
+    if isinstance(val, bool):
+        if strict:
+            raise TypeError(f"BOOLEAN_NOT_NUMERIC: {val!r}")
+        return float("nan")
+    try:
+        fval = float(val)
+    except (TypeError, ValueError):
+        if strict:
+            raise
+        return float("nan")
+    return fval if math.isfinite(fval) else float("nan")
 
 
-def transform_single_row(raw: dict[str, Any], *, include_protected: bool = False) -> dict[str, Any]:
-    """Pure stateless single-row transformation identical to transform_batch_df."""
+def _normalize_cat_scalar(val: Any) -> str:
+    if val is None:
+        return "__MISSING__"
+    if isinstance(val, (float, np.floating)) and (math.isnan(float(val)) or math.isinf(float(val))):
+        return "__MISSING__"
+    s = str(val)
+    return "__MISSING__" if s.strip() == "" else s
+
+
+def transform_single_row(
+    raw: dict[str, Any], *, include_protected: bool = False, strict: bool = True
+) -> dict[str, Any]:
+    """Pure stateless single-row transformation identical to transform_batch_df.
+
+    strict=True (default, online API): raises ValueError/TypeError on invalid non-numeric strings (422).
+    strict=False (dirty-data parity): coerces invalid strings/inf to NaN matching transform_batch_df.
+    """
     out: dict[str, Any] = {}
 
     if include_protected:
-        out["customer_age"] = _parse_optional_float(raw.get("customer_age"))
+        out["customer_age"] = _parse_optional_float(raw.get("customer_age"), strict=strict)
 
     for col in NUMERIC_BASE_COLS:
-        val = _parse_optional_float(raw.get(col))
+        val = _parse_optional_float(raw.get(col), strict=strict)
         if col in SENTINEL_NEG_ONE_COLS:
             is_miss = 1.0 if (math.isnan(val) or val == -1.0) else 0.0
             out[f"{col}__is_missing"] = is_miss
@@ -191,8 +215,7 @@ def transform_single_row(raw: dict[str, Any], *, include_protected: bool = False
         out["limit_to_income_proxy"] = lim / max(inc, 0.05)
 
     for col in CATEGORICAL_COLS:
-        raw_cat = raw.get(col)
-        out[col] = "__MISSING__" if raw_cat is None else str(raw_cat)
+        out[col] = _normalize_cat_scalar(raw.get(col))
 
     ordered_cols = get_model_feature_columns(include_protected=include_protected)
     return {c: out[c] for c in ordered_cols}
@@ -210,6 +233,7 @@ def transform_batch_df(
 
     for col in NUMERIC_BASE_COLS:
         arr = pd.to_numeric(pdf[col], errors="coerce").to_numpy(dtype=np.float64, copy=True)
+        arr[~np.isfinite(arr)] = np.nan
         if col in SENTINEL_NEG_ONE_COLS:
             miss = np.isnan(arr) | (arr == -1.0)
             data[f"{col}__is_missing"] = miss.astype(np.float64)
@@ -246,7 +270,8 @@ def transform_batch_df(
 
     for col in CATEGORICAL_COLS:
         s = pdf[col]
-        data[col] = s.where(s.notna(), "__MISSING__").astype(str).to_numpy()
+        norm = s.where(s.notna(), "__MISSING__").astype(str)
+        data[col] = norm.where(norm.str.strip() != "", "__MISSING__").to_numpy()
 
     ordered_cols = get_model_feature_columns(include_protected=include_protected)
     return pd.DataFrame({c: data[c] for c in ordered_cols}, index=pdf.index)

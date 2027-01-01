@@ -41,6 +41,9 @@ monitoring = [
     "nannyml>=0.13",
 ]
 
+[project.scripts]
+riskguard = "riskguard.cli:main"
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

@@ -49,6 +49,11 @@ def connect_audit_db(
             conn.execute(
                 "ALTER TABLE human_overrides ADD COLUMN pending_second_approval INTEGER NOT NULL DEFAULT 0;"
             )
+        outbox_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(outbox_events);").fetchall()}
+        if "next_retry_at" not in outbox_cols:
+            conn.execute("ALTER TABLE outbox_events ADD COLUMN next_retry_at TEXT;")
+        if "lease_expires_at" not in outbox_cols:
+            conn.execute("ALTER TABLE outbox_events ADD COLUMN lease_expires_at REAL;")
         # Re-assert foreign_keys after executescript for safety across SQLite builds.
         conn.execute("PRAGMA foreign_keys = ON;")
     return conn

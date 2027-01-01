@@ -1,0 +1,28 @@
+schema_version: "1.0"
+dataset_id: "content_moderation_template"
+display_name: "Content Moderation / EU DSA Template"
+domain: "content_moderation"
+description: "Template schema for multi-modal Trust & Safety datasets (e.g., Jigsaw / EU DSA SoR); requires near-dup guard."
+source:
+  kind: "parquet"
+  paths:
+    - "data/content_mod/events.parquet"
+  cached_parquet: "data/content_mod/events.parquet"
+roles:
+  target_col: "policy_violation"
+  entity_id_col: "account_id"
+  event_time_col: "event_ts_sec"
+  text_cols: ["content_text"]
+  media_uri_cols: ["media_sha256"]
+  required_cols: ["account_id", "event_ts_sec", "policy_violation", "content_text"]
+label_maturity:
+  maturity_window_days: 14
+  embargo_days: 1
+  censor_incomplete_tail: false
+split:
+  strategy: "event_time_with_embargo"
+  has_temporal_axis: true
+  time_unit: "seconds"
+  fractions: [0.55, 0.15, 0.10, 0.10, 0.10]
+  min_positives_cal: 50
+  embargo_seconds: 86400.0

@@ -71,11 +71,11 @@ def scan_dir(root: Path, *, allow_self: bool = True) -> list[str]:
                 text=True,
                 stderr=subprocess.DEVNULL,
             ).splitlines()
-            for em in set(e.strip() for e in emails if e.strip()):
+            for em in {e.strip() for e in emails if e.strip()}:
                 if not em.endswith("@users.noreply.github.com"):
                     findings.append(f"GIT_PRIVATE_EMAIL {em}")
-        except Exception:
-            pass
+        except (subprocess.SubprocessError, OSError):
+            findings.append("GIT_LOG_CHECK_FAILED")
     return findings
 
 

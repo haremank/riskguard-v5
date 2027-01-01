@@ -19,7 +19,8 @@ from riskguard.modeling.challenger import MonotoneLightGBMChallenger
 from riskguard.modeling.scorecard import PDOScorecard
 
 
-def _load_frozen(frozen_policy_path: pathlib.Path) -> tuple[PDOScorecard, MonotoneLightGBMChallenger, PolicyParams, dict[str, Any]]:
+def load_policy_bundle(frozen_policy_path: pathlib.Path) -> tuple[PDOScorecard, MonotoneLightGBMChallenger, PolicyParams, dict[str, Any]]:
+    """Single canonical policy/model bundle loader shared by FastAPI gateway and replay CLI."""
     fp = json.loads(frozen_policy_path.read_text(encoding="utf-8"))
     champ = PDOScorecard.load(REPO_ROOT / fp["champion_path"])
     chall = MonotoneLightGBMChallenger.load(REPO_ROOT / fp["challenger_dir"])
@@ -33,9 +34,20 @@ def _load_frozen(frozen_policy_path: pathlib.Path) -> tuple[PDOScorecard, Monoto
         step_up_limit_multiplier=float(fp["step_up_limit_multiplier"]),
         model_version=str(fp["model_version"]),
         policy_version=str(fp["policy_version"]),
-        prompt_version=str(fp["prompt_version"]),
+        prompt_version=str(fp.get("prompt_version", "prompt-triage-v2")),
+        cp_gray_zone_triggers_step_up=bool(fp.get("cp_gray_zone_triggers_step_up", True)),
+        champion_tau_rej=float(fp["champion_tau_rej"]) if fp.get("champion_tau_rej") is not None else None,
+        champion_tau_rev=float(fp["champion_tau_rev"]) if fp.get("champion_tau_rev") is not None else None,
+        champion_tau_step=float(fp["champion_tau_step"]) if fp.get("champion_tau_step") is not None else None,
+        champion_q0=float(fp["champion_q0"]) if fp.get("champion_q0") is not None else None,
+        champion_q1=float(fp["champion_q1"]) if fp.get("champion_q1") is not None else None,
+        rules_only_fallback_action=str(fp.get("rules_only_fallback_action", "manual_review")),  # type: ignore[arg-type]
     )
     return champ, chall, policy, fp
+
+
+def _load_frozen(frozen_policy_path: pathlib.Path) -> tuple[PDOScorecard, MonotoneLightGBMChallenger, PolicyParams, dict[str, Any]]:
+    return load_policy_bundle(frozen_policy_path)
 
 
 def replay_audit_db(
@@ -145,8 +157,8 @@ def run_parity_check(
         action_counts[body["action"]] = action_counts.get(body["action"], 0) + 1
 
     # Also verify exact CLI replay on those persisted records
-    replay_ok = True
-    replay_res: dict[str, Any] = {}
+    replay_ok: bool | None = None
+    replay_res: dict[str, Any] = {"skipped": True}
     if out_db_path is not None:
         replay_res = replay_audit_db(out_db_path, frozen_policy_path, rules_path)
         replay_ok = bool(replay_res["passed"])
@@ -157,7 +169,8 @@ def run_parity_check(
         json={"idempotency_key": f"parity_m{month}_0", "request_month": month, "features": raw_dicts[0]},
     )
     tampered = dict(raw_dicts[0])
-    tampered["credit_risk_score"] = int(tampered["credit_risk_score"]) + 55
+    base_crs = tampered.get("credit_risk_score")
+    tampered["credit_risk_score"] = (float(base_crs) + 55.0) if base_crs is not None else 999.0
     r_diff = client.post(
         "/v1/risk/evaluate",
         json={"idempotency_key": f"parity_m{month}_0", "request_month": month, "features": tampered},
@@ -171,7 +184,7 @@ def run_parity_check(
         and max_chall_prob_diff < 1e-6
         and idem_replay_ok
         and idem_conflict_ok
-        and replay_ok
+        and (replay_ok is not False)
     )
     return {
         "month": month,
@@ -194,14 +207,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="RiskGuard deterministic replay & offline-online parity CLI.")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    v2_pol = REPO_ROOT / "reports" / "frozen_policy_m6_v2.json"
+    default_pol = v2_pol if v2_pol.exists() else (REPO_ROOT / "reports" / "frozen_policy_m6.json")
+
     p_rep = sub.add_parser("replay", help="Replay SQLite decisions and diff against stored actions/scores.")
     p_rep.add_argument("--db", type=pathlib.Path, required=True)
-    p_rep.add_argument("--policy", type=pathlib.Path, default=REPO_ROOT / "reports" / "frozen_policy_m6.json")
+    p_rep.add_argument("--policy", type=pathlib.Path, default=default_pol)
     p_rep.add_argument("--rules", type=pathlib.Path, default=REPO_ROOT / "configs" / "hard_rules_v1.yaml")
 
     p_par = sub.add_parser("parity", help="Verify offline-online parity (< 1e-6) on 1,000 samples.")
     p_par.add_argument("--parquet", type=pathlib.Path, default=REPO_ROOT / "data" / "Base.parquet")
-    p_par.add_argument("--policy", type=pathlib.Path, default=REPO_ROOT / "reports" / "frozen_policy_m6.json")
+    p_par.add_argument("--policy", type=pathlib.Path, default=default_pol)
     p_par.add_argument("--rules", type=pathlib.Path, default=REPO_ROOT / "configs" / "hard_rules_v1.yaml")
     p_par.add_argument("--kill-switch", type=pathlib.Path, default=REPO_ROOT / "configs" / "kill_switch.yaml")
     p_par.add_argument("--month", type=int, default=6)

@@ -168,14 +168,15 @@ def run_fairness_pareto_audit(out_path: pathlib.Path | None = None) -> dict[str,
         ("baseline_no_age", [], 1.0),
         ("prune_top2_proxies", top_proxies[:2], 1.0),
         ("prune_top4_proxies", top_proxies[:4], 1.0),
-        ("prune_top2_plus_reweight_old_good_0.6", top_proxies[:2], 0.6),
+        # Diagnostic only: increase (>1.0) false-positive penalty on 50+ good applicants (previous 0.6 was inverted).
+        ("prune_top2_plus_reweight_old_good_1.6_diag", top_proxies[:2], 1.6),
     ):
         keep_cols = [c for c in chall.feature_names if c not in drop_cols]
         mat_tr = _encode_lgbm_matrix(X_tr, keep_cols, {k: v for k, v in chall.cat_vocab.items() if k in keep_cols})
         mat_m45 = _encode_lgbm_matrix(X_m45, keep_cols, {k: v for k, v in chall.cat_vocab.items() if k in keep_cols})
         mat_m7 = _encode_lgbm_matrix(X_m7, keep_cols, {k: v for k, v in chall.cat_vocab.items() if k in keep_cols})
         sw = np.ones(len(y_tr), dtype=np.float64)
-        if reweight_old < 1.0:
+        if reweight_old != 1.0:
             sw[(y_tr == 0) & g_tr_old] = reweight_old
         clf = lgb.LGBMClassifier(
             n_estimators=260,
@@ -198,23 +199,30 @@ def run_fairness_pareto_audit(out_path: pathlib.Path | None = None) -> dict[str,
         pm45_v = clf.predict_proba(mat_m45)[:, 1]
         pm7_v = clf.predict_proba(mat_m7)[:, 1]
         tau_v = float(np.quantile(pm45_v[y_m45 == 0], 0.95))
-        fair_v = compute_fairness_fpr_ratio(y_m7, pm7_v >= tau_v, ages_m7, age_threshold=50, max_fpr_ratio=1.25)
+        flag_m7_v = pm7_v >= tau_v
+        fair_v = compute_fairness_fpr_ratio(y_m7, flag_m7_v, ages_m7, age_threshold=50, max_fpr_ratio=1.25)
         roc_v = float(roc_auc_score(y_m7, pm7_v))
         pr_v = float(average_precision_score(y_m7, pm7_v))
+        rec_cal_m7 = float(flag_m7_v[y_m7 == 1].mean()) if np.any(y_m7 == 1) else 0.0
         lda_variants.append({
             "variant": label,
             "dropped_proxies": drop_cols,
             "good_50plus_sample_weight": reweight_old,
+            "tau_calibrated_on_m4_m5": round(tau_v, 8),
             "roc_auc_m7": round(roc_v, 6),
             "roc_auc_delta_vs_prod": round(roc_v - base_roc_m7, 6),
             "pr_auc_m7": round(pr_v, 6),
             "pr_auc_delta_vs_prod": round(pr_v - base_pr_m7, 6),
-            "recall_at_5pct_fpr_m7": round(_recall_at_fpr(y_m7, pm7_v, 0.05), 6),
+            "recall_at_calibrated_tau_m7": round(rec_cal_m7, 6),
+            "oracle_recall_at_5pct_fpr_m7_diag": round(_recall_at_fpr(y_m7, pm7_v, 0.05), 6),
             "fpr_ratio_m7": fair_v["fpr_ratio_50plus_over_under50"],
             "fpr_50plus_m7": fair_v["fpr_50plus"],
             "fpr_under50_m7": fair_v["fpr_under50"],
             "passed_4_5_band": fair_v["passed_4_5_band"],
-            "deployable_unified_threshold": True,
+            "deployable_unified_threshold": reweight_old == 1.0,
+            "note": "Offline diagnostic only; do not select winning variant directly on locked blind M7."
+            if reweight_old == 1.0
+            else "Offline diagnostic only; demographic training weights require legal counsel review before production.",
         })
 
     report = {

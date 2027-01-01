@@ -46,8 +46,11 @@ def fit_weighted_mondrian_quantiles(
     alpha_0: float = 0.05,
     alpha_1: float = 0.10,
     min_positives: int = 100,
+    test_weight_bound: float = 0.0,
 ) -> dict[str, Any]:
-    """Fit class-conditional importance-weighted quantiles (q0, q1)."""
+    """Fit class-conditional importance-weighted quantiles (q0, q1) with optional Tibshirani test-point mass."""
+    from riskguard.modeling.shift_estimators import compute_effective_sample_size
+
     y = np.asarray(y_cal, dtype=int)
     p = np.clip(np.asarray(p_cal, dtype=np.float64), 0.0, 1.0)
     w = np.asarray(weights_cal, dtype=np.float64)
@@ -59,10 +62,30 @@ def fit_weighted_mondrian_quantiles(
     if int(m1.sum()) < min_positives:
         raise ValueError(f"Minority calibration count {int(m1.sum())} < min_positives={min_positives}")
 
-    # Include finite-sample inflation factor on effective sample sizes per class
-    q0 = weighted_quantile(p[m0], w[m0], 1.0 - alpha_0)
-    q1 = weighted_quantile(1.0 - p[m1], w[m1], 1.0 - alpha_1)
-    return {"q0": round(q0, 8), "q1": round(q1, 8), "n0": int(m0.sum()), "n1": int(m1.sum())}
+    def _adj_level(w_cls: np.ndarray, alpha: float) -> float:
+        target = 1.0 - alpha
+        if test_weight_bound <= 0.0:
+            return target
+        w_sum = float(np.sum(np.maximum(w_cls, 0.0)))
+        if w_sum <= 0.0:
+            return target
+        return min(1.0, target * (w_sum + float(test_weight_bound)) / w_sum)
+
+    ess0, ess0_r = compute_effective_sample_size(w[m0])
+    ess1, ess1_r = compute_effective_sample_size(w[m1])
+    q0 = weighted_quantile(p[m0], w[m0], _adj_level(w[m0], alpha_0))
+    q1 = weighted_quantile(1.0 - p[m1], w[m1], _adj_level(w[m1], alpha_1))
+    return {
+        "q0": round(q0, 8),
+        "q1": round(q1, 8),
+        "n0": int(m0.sum()),
+        "n1": int(m1.sum()),
+        "class0_ess": round(ess0, 2),
+        "class0_ess_ratio": round(ess0_r, 4),
+        "class1_ess": round(ess1, 2),
+        "class1_ess_ratio": round(ess1_r, 4),
+        "test_weight_bound": float(test_weight_bound),
+    }
 
 
 def simulate_delayed_aci_class1(

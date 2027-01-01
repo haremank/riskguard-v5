@@ -136,4 +136,5 @@ def density_ratio_weights_from_domain_prob(
         "clip_bounds": [clip_low, clip_high],
         "min_ess_ratio_guard": min_ess_ratio,
         "ess_guard_triggered_fallback": guard_triggered,
+        "fallback_mode": "CONSERVATIVE_SAFE_MODE" if guard_triggered else "WEIGHTED_OK",
     }

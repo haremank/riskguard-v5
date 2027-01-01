@@ -1,0 +1,26 @@
+schema_version: "1.0"
+dataset_id: "gmsc"
+display_name: "Give Me Some Credit (Cross-Sectional)"
+domain: "credit_underwriting"
+description: "No timestamp column available: honestly downgraded to cross_sectional_iid_only (OOT/Gini Stability disabled)."
+source:
+  kind: "csv"
+  paths:
+    - "data/gmsc/cs-training.parquet"
+    - "data/gmsc/cs-training.csv"
+  cached_parquet: "data/gmsc/cs-training.parquet"
+roles:
+  target_col: "SeriousDlqin2yrs"
+  protected_attrs: ["age"]
+  sensitive_reason_exclude_cols: ["age"]
+  required_cols: ["SeriousDlqin2yrs", "RevolvingUtilizationOfUnsecuredLines", "age", "DebtRatio"]
+label_maturity:
+  maturity_window_days: 0
+  embargo_days: 0
+  censor_incomplete_tail: false
+split:
+  strategy: "cross_sectional_iid_only"
+  has_temporal_axis: false
+  time_unit: "none"
+  fractions: [0.55, 0.15, 0.10, 0.10, 0.10]
+  min_positives_cal: 50

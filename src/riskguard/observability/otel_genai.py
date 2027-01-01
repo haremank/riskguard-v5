@@ -16,7 +16,17 @@ from datetime import UTC, datetime
 from typing import Any
 
 _WRITE_LOCK = threading.Lock()
-_FORBIDDEN_KEY_FRAGMENTS = (
+_ALLOWED_GENAI_KEYS: frozenset[str] = frozenset({
+    "gen_ai.operation.name",
+    "gen_ai.system",
+    "gen_ai.request.model",
+    "gen_ai.response.model",
+    "gen_ai.request.temperature",
+    "gen_ai.usage.input_tokens",
+    "gen_ai.usage.output_tokens",
+    "service.name",
+})
+_FORBIDDEN_KEY_TOKENS: frozenset[str] = frozenset({
     "email",
     "ssn",
     "dob",
@@ -26,24 +36,49 @@ _FORBIDDEN_KEY_FRAGMENTS = (
     "password",
     "authorization",
     "api_key",
+    "apikey",
     "prompt",
     "raw_text",
-)
+    "raw_prompt",
+    "applicant_name",
+    "applicant_email",
+})
+_KEY_SPLIT_RE = __import__("re").compile(r"[._\-]+")
+_MAX_SANITIZE_DEPTH = 6
 
 
-def _sanitize_attributes(attrs: dict[str, Any]) -> dict[str, Any]:
+def _is_forbidden_key(key: str) -> bool:
+    lk = str(key).lower()
+    if lk in _ALLOWED_GENAI_KEYS or lk.startswith("gen_ai.usage."):
+        return False
+    if any(frag in lk for frag in ("email", "ssn", "dob", "secret", "password", "authorization", "api_key", "apikey", "prompt", "raw_text")):
+        return True
+    parts = [p for p in _KEY_SPLIT_RE.split(lk) if p]
+    return any(p in _FORBIDDEN_KEY_TOKENS for p in parts)
+
+
+def _sanitize_value(val: Any, depth: int) -> Any:
+    if depth > _MAX_SANITIZE_DEPTH:
+        return "[REDACTED_MAX_DEPTH]"
+    if isinstance(val, (bool, int, float, str)) or val is None:
+        return val
+    if isinstance(val, dict):
+        return _sanitize_attributes(val, depth=depth + 1)
+    if isinstance(val, (list, tuple)):
+        return [_sanitize_value(x, depth + 1) for x in val[:20]]
+    return str(val)
+
+
+def _sanitize_attributes(attrs: dict[str, Any], *, depth: int = 0) -> dict[str, Any]:
+    if depth > _MAX_SANITIZE_DEPTH:
+        return {"_truncated": "[REDACTED_MAX_DEPTH]"}
     clean: dict[str, Any] = {}
     for k, v in attrs.items():
-        lk = str(k).lower()
-        if any(frag in lk for frag in _FORBIDDEN_KEY_FRAGMENTS) and not lk.startswith("gen_ai.usage."):
-            clean[str(k)] = "[REDACTED]"
+        sk = str(k)
+        if _is_forbidden_key(sk):
+            clean[sk] = "[REDACTED]"
             continue
-        if isinstance(v, (bool, int, float, str)) or v is None:
-            clean[str(k)] = v
-        elif isinstance(v, (list, tuple)):
-            clean[str(k)] = [x if isinstance(x, (bool, int, float, str)) else str(x) for x in v[:20]]
-        else:
-            clean[str(k)] = str(v)
+        clean[sk] = _sanitize_value(v, depth)
     return clean
 
 

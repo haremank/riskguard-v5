@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     kill_switch_mode    TEXT NOT NULL CHECK (kill_switch_mode IN ('normal', 'champion_only', 'rules_only')),
     latency_ms          DOUBLE PRECISION NOT NULL CHECK (latency_ms >= 0.0),
     trace_id            TEXT NOT NULL,
+    amount_proxy        DOUBLE PRECISION,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -71,7 +72,9 @@ CREATE TABLE IF NOT EXISTS human_overrides (
     old_action          TEXT NOT NULL CHECK (old_action IN ('approve', 'step_up_cap', 'manual_review', 'reject')),
     new_action          TEXT NOT NULL CHECK (new_action IN ('approve', 'step_up_cap', 'manual_review', 'reject')),
     reviewer_id         TEXT NOT NULL,
+    reason_code         TEXT NOT NULL DEFAULT 'OTHER_LEGACY',
     reason              TEXT NOT NULL,
+    pending_second_approval BOOLEAN NOT NULL DEFAULT FALSE,
     policy_rev          TEXT NOT NULL,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -94,17 +97,58 @@ CREATE TABLE IF NOT EXISTS outbox_events (
     event_type          TEXT NOT NULL,
     aggregate_id        TEXT NOT NULL,
     payload_json        JSONB NOT NULL,
-    delivery_status     TEXT NOT NULL DEFAULT 'pending' CHECK (delivery_status IN ('pending', 'delivered', 'failed')),
+    delivery_status     TEXT NOT NULL DEFAULT 'pending' CHECK (delivery_status IN ('pending', 'in_progress', 'delivered', 'failed', 'dead_letter')),
     attempts            INTEGER NOT NULL DEFAULT 0,
+    next_retry_at       TIMESTAMPTZ,
+    lease_expires_at    DOUBLE PRECISION,
     last_error          TEXT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- v2.2/v6 parity tables (aligned with schema.sql)
+CREATE TABLE IF NOT EXISTS revoked_jtis (
+    jti                 TEXT PRIMARY KEY,
+    exp_ts              DOUBLE PRECISION NOT NULL,
+    reason              TEXT NOT NULL,
+    revoked_at          DOUBLE PRECISION NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS approval_nonces (
+    nonce               TEXT PRIMARY KEY,
+    rule_id             TEXT NOT NULL,
+    actor_sub           TEXT NOT NULL,
+    used_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS triage_jobs (
+    job_id              TEXT PRIMARY KEY,
+    idempotency_key     TEXT UNIQUE NOT NULL,
+    decision_id         TEXT NOT NULL REFERENCES decisions(decision_id),
+    policy_version      TEXT NOT NULL,
+    input_hash          TEXT NOT NULL,
+    status              TEXT NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'UNKNOWN', 'DEAD_LETTER')),
+    lease_expires_at    DOUBLE PRECISION,
+    attempts            INTEGER NOT NULL DEFAULT 0,
+    last_error          TEXT,
+    result_json         JSONB,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS case_claims (
+    decision_id         TEXT PRIMARY KEY REFERENCES decisions(decision_id),
+    claimed_by          TEXT NOT NULL,
+    lease_expires_at    DOUBLE PRECISION NOT NULL,
+    claimed_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX IF NOT EXISTS idx_pg_decisions_created ON decisions(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pg_traces_created ON agent_traces(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pg_overrides_decision ON human_overrides(decision_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_pg_outbox_pending ON outbox_events(delivery_status, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_pg_outbox_pending ON outbox_events(delivery_status, next_retry_at, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_pg_triage_jobs_status_lease ON triage_jobs(status, lease_expires_at);
+CREATE INDEX IF NOT EXISTS idx_pg_case_claims_lease ON case_claims(lease_expires_at);
 
 -- Immutability & Refusal Safety trigger function
 CREATE OR REPLACE FUNCTION forbid_mutation() RETURNS TRIGGER AS $$
@@ -136,3 +180,19 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_pg_rule_decided_lock ON rule_candidates;
 CREATE TRIGGER trg_pg_rule_decided_lock
 BEFORE UPDATE OR DELETE ON rule_candidates FOR EACH ROW EXECUTE FUNCTION lock_decided_rule_candidate();
+
+CREATE OR REPLACE FUNCTION block_rejected_rule_reinsert() RETURNS TRIGGER AS $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM rule_candidates
+        WHERE expression_sha256 = NEW.expression_sha256 AND status = 'rejected'
+    ) THEN
+        RAISE EXCEPTION 'REFUSAL_SAFETY_VIOLATION: identical rejected rule expression blocked';
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_pg_rule_refusal_no_reinsert ON rule_candidates;
+CREATE TRIGGER trg_pg_rule_refusal_no_reinsert
+BEFORE INSERT ON rule_candidates FOR EACH ROW EXECUTE FUNCTION block_rejected_rule_reinsert();

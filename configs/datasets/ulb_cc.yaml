@@ -1,0 +1,31 @@
+schema_version: "1.0"
+dataset_id: "ulb_cc"
+display_name: "ULB Credit Card Fraud (Kaggle)"
+domain: "tx_fraud"
+description: "European cardholder anonymized transactions (284,807 rows, 0.172% fraud rate, Time + V1..V28 + Amount)."
+source:
+  kind: "csv"
+  paths:
+    - "data/ulb/creditcard.parquet"
+    - "data/ulb/creditcard.csv"
+  cached_parquet: "data/ulb/creditcard.parquet"
+  dtype_overrides:
+    Time: "Float64"
+    Amount: "Float64"
+    Class: "Int64"
+roles:
+  target_col: "Class"
+  event_time_col: "Time"
+  amount_col: "Amount"
+  required_cols: ["Time", "Amount", "Class", "V1", "V2", "V3", "V4"]
+label_maturity:
+  maturity_window_days: 0
+  embargo_days: 0
+  censor_incomplete_tail: false
+split:
+  strategy: "event_time_with_embargo"
+  has_temporal_axis: true
+  time_unit: "seconds"
+  fractions: [0.55, 0.15, 0.10, 0.10, 0.10]
+  min_positives_cal: 30
+  embargo_seconds: 3600.0

@@ -83,7 +83,9 @@ CREATE TABLE IF NOT EXISTS human_overrides (
 
 -- Indexes
 CREATE INDEX IF NOT EXISTS idx_decisions_month_action ON decisions(request_month, action);
+CREATE INDEX IF NOT EXISTS idx_decisions_created_at ON decisions(created_at);
 CREATE INDEX IF NOT EXISTS idx_agent_traces_decision ON agent_traces(decision_id);
+CREATE INDEX IF NOT EXISTS idx_agent_traces_created_at ON agent_traces(created_at);
 CREATE INDEX IF NOT EXISTS idx_overrides_decision ON human_overrides(decision_id);
 
 -- 7 Physical Governance Triggers
@@ -147,8 +149,10 @@ CREATE TABLE IF NOT EXISTS outbox_events (
     event_type         TEXT NOT NULL,
     aggregate_id       TEXT NOT NULL,
     payload_json       TEXT NOT NULL CHECK (json_valid(payload_json)),
-    delivery_status    TEXT NOT NULL DEFAULT 'pending' CHECK (delivery_status IN ('pending', 'delivered', 'failed')),
+    delivery_status    TEXT NOT NULL DEFAULT 'pending' CHECK (delivery_status IN ('pending', 'in_progress', 'delivered', 'failed', 'dead_letter')),
     attempts           INTEGER NOT NULL DEFAULT 0,
+    next_retry_at      TEXT,
+    lease_expires_at   REAL,
     last_error         TEXT,
     created_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL

@@ -46,6 +46,8 @@ class PolicyParams:
     champion_tau_step: float | None = None
     champion_q0: float | None = None
     champion_q1: float | None = None
+    # Explicit fallback action for non-hard-reject traffic in rules_only mode (prevents accidental queue avalanches when overridden).
+    rules_only_fallback_action: Action = "manual_review"
 
 
 @dataclass(frozen=True)
@@ -62,33 +64,45 @@ class DecisionResult:
     rule_version_sha: str
     needs_llm_triage: bool
     kill_switch_mode: KillSwitchMode
+    effective_execution_mode: str = "normal"
+    fallback_reason: str | None = None
+
+
+def _to_finite_float(val: Any) -> float | None:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        fval = float(val)
+    except (TypeError, ValueError):
+        return None
+    return fval if math.isfinite(fval) else None
 
 
 def _match_condition(features: dict[str, Any], key: str, expected: Any) -> bool:
     if expected is None:
         return False
-    if key.endswith("_gt"):
-        col = key[:-3]
-        val = features.get(col)
-        return val is not None and not math.isnan(float(val)) and float(val) > float(expected)
-    if key.endswith("_ge"):
-        col = key[:-3]
-        val = features.get(col)
-        return val is not None and not math.isnan(float(val)) and float(val) >= float(expected)
-    if key.endswith("_lt"):
-        col = key[:-3]
-        val = features.get(col)
-        return val is not None and not math.isnan(float(val)) and float(val) < float(expected)
-    if key.endswith("_le"):
-        col = key[:-3]
-        val = features.get(col)
-        return val is not None and not math.isnan(float(val)) and float(val) <= float(expected)
+    for suffix, op in (("_gt", ">"), ("_ge", ">="), ("_lt", "<"), ("_le", "<=")):
+        if key.endswith(suffix):
+            col = key[: -len(suffix)]
+            fval = _to_finite_float(features.get(col))
+            fexp = _to_finite_float(expected)
+            if fval is None or fexp is None:
+                return False
+            if op == ">":
+                return fval > fexp
+            if op == ">=":
+                return fval >= fexp
+            if op == "<":
+                return fval < fexp
+            return fval <= fexp
     val = features.get(key)
     if val is None:
         return False
+    if isinstance(expected, bool):
+        return isinstance(val, bool) and val is expected
     if isinstance(expected, (int, float)) and not isinstance(expected, bool):
-        fval = float(val)
-        return not math.isnan(fval) and fval == float(expected)
+        fval = _to_finite_float(val)
+        return fval is not None and fval == float(expected)
     return str(val) == str(expected)
 
 
@@ -135,31 +149,36 @@ def decide_single(
     P4: tau_step <= p < tau_rev OR conformal_set == '{0,1}' -> step_up_cap (50% haircut clamped at min_product_limit)
     P5: Otherwise -> approve (limit_multiplier=1.0, 0 LLM calls)
     """
-    proposed_limit = float(features.get("proposed_credit_limit") or policy.min_product_limit)
+    raw_limit = features.get("proposed_credit_limit")
+    parsed_limit = _to_finite_float(raw_limit)
+    proposed_limit = parsed_limit if parsed_limit is not None else policy.min_product_limit
     hits, rule_version, rule_sha = evaluate_hard_rules(features, rule_config)
     hit_ids = [str(r["id"]) for r in hits]
     reason_codes: list[str] = [str(r.get("reason_code") or r["id"]) for r in hits]
 
-    # P0: hard reject immediately terminates with HARD_REJECT_NO_APPEAL
+    # P0: hard reject immediately terminates with HARD_REJECT_NO_APPEAL and NEVER invokes LLM triage.
     hard_reject_hit = any(r.get("action") == "reject" for r in hits)
     if hard_reject_hit:
+        safe_p = _to_finite_float(challenger_prob if challenger_prob is not None else champion_prob)
+        cset_p0: ConformalSet = (
+            mondrian_predict_set(min(max(safe_p, 0.0), 1.0), policy.q0, policy.q1)
+            if (kill_switch_mode == "normal" and safe_p is not None)
+            else "{0,1}"
+        )
         return DecisionResult(
             action="reject",
             limit_multiplier=0.0,
             effective_limit=0.0,
-            conformal_set=mondrian_predict_set(
-                challenger_prob if challenger_prob is not None else champion_prob, policy.q0, policy.q1
-            )
-            if kill_switch_mode == "normal"
-            else "{0,1}",
+            conformal_set=cset_p0,
             reason_codes=reason_codes,
             appeal_eligibility=classify_appeal_eligibility("reject", hard_rule_hit=True),
             hard_rule_hits=hit_ids,
             priority_level="P0_HARD_RULE_REJECT",
             rule_version=rule_version,
             rule_version_sha=rule_sha,
-            needs_llm_triage=True,
+            needs_llm_triage=False,
             kill_switch_mode=kill_switch_mode,
+            effective_execution_mode=kill_switch_mode,
         )
 
     # Track soft rule floor under DENY_OVERRIDES aggregation.
@@ -171,11 +190,20 @@ def decide_single(
 
     if kill_switch_mode == "rules_only":
         reason_codes.append("RC_KILL_SWITCH_RULES_ONLY")
-        action: Action = "manual_review"
+        action: Action = policy.rules_only_fallback_action
+        if _SEVERITY[floor_action] > _SEVERITY[action]:
+            action = floor_action
+        if action == "approve":
+            lm, eff_lim = 1.0, round(proposed_limit, 2)
+        elif action == "step_up_cap":
+            lm = policy.step_up_limit_multiplier
+            eff_lim = round(max(policy.min_product_limit, lm * proposed_limit), 2)
+        else:
+            lm, eff_lim = 0.0, 0.0
         return DecisionResult(
             action=action,
-            limit_multiplier=0.0,
-            effective_limit=0.0,
+            limit_multiplier=lm,
+            effective_limit=eff_lim,
             conformal_set="{0,1}",
             reason_codes=reason_codes,
             appeal_eligibility=classify_appeal_eligibility(action, hard_rule_hit=False),
@@ -183,13 +211,39 @@ def decide_single(
             priority_level="KILL_SWITCH_RULES_ONLY",
             rule_version=rule_version,
             rule_version_sha=rule_sha,
-            needs_llm_triage=True,
+            needs_llm_triage=(action == "manual_review"),
             kill_switch_mode=kill_switch_mode,
+            effective_execution_mode="rules_only",
+            fallback_reason="KILL_SWITCH_RULES_ONLY",
         )
 
     # Active decision probability & mode-specific calibrated thresholds (F-09)
+    effective_mode: str = kill_switch_mode
+    fallback_reason: str | None = None
     if kill_switch_mode == "champion_only" or challenger_prob is None:
-        p = float(champion_prob)
+        if kill_switch_mode == "normal" and challenger_prob is None:
+            effective_mode = "champion_only"
+            fallback_reason = "CHALLENGER_PROB_MISSING"
+        p_opt = _to_finite_float(champion_prob)
+        if p_opt is None or not (0.0 <= p_opt <= 1.0):
+            reason_codes.append("RC_INVALID_MODEL_SCORE")
+            return DecisionResult(
+                action="manual_review",
+                limit_multiplier=0.0,
+                effective_limit=0.0,
+                conformal_set="{0,1}",
+                reason_codes=reason_codes,
+                appeal_eligibility=classify_appeal_eligibility("manual_review", hard_rule_hit=False),
+                hard_rule_hits=hit_ids,
+                priority_level="P1_INVALID_MODEL_SCORE",
+                rule_version=rule_version,
+                rule_version_sha=rule_sha,
+                needs_llm_triage=False,
+                kill_switch_mode=kill_switch_mode,
+                effective_execution_mode=effective_mode,
+                fallback_reason="NON_FINITE_OR_OUT_OF_RANGE_PROB",
+            )
+        p = p_opt
         eff_tau_rej = policy.champion_tau_rej if policy.champion_tau_rej is not None else policy.tau_rej
         eff_tau_rev = policy.champion_tau_rev if policy.champion_tau_rev is not None else policy.tau_rev
         eff_tau_step = policy.champion_tau_step if policy.champion_tau_step is not None else policy.tau_step
@@ -200,7 +254,26 @@ def decide_single(
             cset = "{0,1}"  # champion_only disables Challenger Mondrian EMPTY gating
         model_rc = "RC_SCORECARD_LOW_POINTS"
     else:
-        p = float(challenger_prob)
+        p_opt = _to_finite_float(challenger_prob)
+        if p_opt is None or not (0.0 <= p_opt <= 1.0):
+            reason_codes.append("RC_INVALID_MODEL_SCORE")
+            return DecisionResult(
+                action="manual_review",
+                limit_multiplier=0.0,
+                effective_limit=0.0,
+                conformal_set="{0,1}",
+                reason_codes=reason_codes,
+                appeal_eligibility=classify_appeal_eligibility("manual_review", hard_rule_hit=False),
+                hard_rule_hits=hit_ids,
+                priority_level="P1_INVALID_MODEL_SCORE",
+                rule_version=rule_version,
+                rule_version_sha=rule_sha,
+                needs_llm_triage=False,
+                kill_switch_mode=kill_switch_mode,
+                effective_execution_mode=effective_mode,
+                fallback_reason="NON_FINITE_OR_OUT_OF_RANGE_PROB",
+            )
+        p = p_opt
         eff_tau_rej = policy.tau_rej
         eff_tau_rev = policy.tau_rev
         eff_tau_step = policy.tau_step
@@ -223,6 +296,8 @@ def decide_single(
             rule_version_sha=rule_sha,
             needs_llm_triage=True,
             kill_switch_mode=kill_switch_mode,
+            effective_execution_mode=effective_mode,
+            fallback_reason=fallback_reason,
         )
 
     # P2 - P5 (F-02: cp_gray_zone_triggers_step_up=False keeps tau_step authoritative while recording gray-zone code)
@@ -280,4 +355,6 @@ def decide_single(
         rule_version_sha=rule_sha,
         needs_llm_triage=(action != "approve"),
         kill_switch_mode=kill_switch_mode,
+        effective_execution_mode=effective_mode,
+        fallback_reason=fallback_reason,
     )

@@ -1,0 +1,34 @@
+schema_version: "1.0"
+dataset_id: "home_credit"
+display_name: "Home Credit Risk Model Stability / Default Risk"
+domain: "credit_underwriting"
+description: "Multi-table credit underwriting schema with DAYS_EMPLOYED=365243 sentinel and maturity-window guard."
+source:
+  kind: "multi_table_join"
+  paths:
+    - "data/home_credit/train_base.parquet"
+    - "data/home_credit/application_train.csv"
+  cached_parquet: "data/home_credit/train_base.parquet"
+  join_keys: ["case_id"]
+roles:
+  target_col: "target"
+  entity_id_col: "case_id"
+  event_time_col: "WEEK_NUM"
+  amount_col: "AMT_CREDIT"
+  protected_attrs: ["DAYS_BIRTH"]
+  sensitive_reason_exclude_cols: ["DAYS_BIRTH", "CODE_GENDER"]
+  required_cols: ["case_id", "target", "WEEK_NUM"]
+missing_sentinels:
+  custom_sentinels:
+    DAYS_EMPLOYED: [365243]
+label_maturity:
+  maturity_window_days: 365
+  embargo_days: 7
+  censor_incomplete_tail: true
+split:
+  strategy: "event_time_with_embargo"
+  has_temporal_axis: true
+  time_unit: "weeks"
+  fractions: [0.55, 0.15, 0.10, 0.10, 0.10]
+  min_positives_cal: 100
+  embargo_seconds: 1.0

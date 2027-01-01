@@ -56,7 +56,20 @@ flowchart LR
 | **Fairness-Risk Pareto & ECOA LDA** (`v23_fairness_pareto_m7.json`) | Hardt EO 理论前沿压至 `FPR_Ratio=1.1691` 仅损失 `-0.70 pp` 召回（`698→688`）；单阈值 LDA 裁剪前 2/4 个年龄代理损失 `-0.57~-0.95 pp` ROC 且 `FPR_Ratio` 仍 `2.36–2.46` | 严禁生产按 `age>=50` 分群设阈值（违 US ECOA / Reg B）；靠低摩擦 `step_up_cap` 缓解 |
 | **因果摩擦 DR-OPE** (`v23_dr_ope_semisynthetic.json`) | 20 次 MC（分析员 `TPR=0.82/FPR=0.06`）：`DR-OPE` 平均绝对偏差 `0.00724`（**`0.924% < 1%`**）优于 `IPS 0.01312` | 显式标注 `semi_synthetic_logged_propensity`，不宣称真实 BAF 因果 uplift |
 | **2×2 信息不对称多模态基准** (`v23_multimodal_2x2_m7.json`, `n=200: 50/150`, `400` 实时调用) | `Arm 0` 纯表格 `ROC=0.7303 / PR=0.4791 / cost@20:1=2.775`；`Arm 1` 纯表格+LLM `ROC=0.7109 (-0.0194)`；`Arm 2` 多模态+有界 `log_odds_delta∈[-1.5,1.5]` LLM **`ROC=0.8475 (+0.1172) / PR=0.7089 (+0.2298) / cost@20:1=2.360 (-15.0%)`**（`2/200` schema 拦截回落 `delta=0`）；`Arm 3` 监督 `TF-IDF+LR` `ROC=1.0` | **诚实警示**：文本系受控半合成（SHA-256 冻结），`Arm 3` 拿 `1.0` 暴露模板词表可分性；仅证零样本多模态显著胜纯表格负对照，真实收益须靠脱敏真实申诉语料复验 |
-| **工程防呆** | `ci-pg16-concurrency.yml`（8 并发 `FOR UPDATE SKIP LOCKED` 40 任务零重复认领）、轻量 OTel `gen_ai.*` JSONL 脱敏追踪、全仓 `ruff check src tests` 0 错误 | PG16 用例本地无 DSN 时优雅 skip |
+| **工程防呆** | `ci-pg16-concurrency.yml`（8 并发 `FOR UPDATE SKIP LOCKED` 40 任务零重复认领）、轻量 OTel `gen_ai.*` JSONL 脱敏追踪、全仓 `ruff check src tests scripts` 0 错误 | PG16 用例本地无 DSN 时优雅 skip |
+
+## v6.1 独立审核整改、统一 `riskguard` CLI 与多 Kaggle 真题实测（`2027-01-01` · `69 passed, 1 skipped`）
+
+- **10 路独立审核整改（Phase 0–3）**：修复 `otel_genai.py` `"name"` 子串误杀 `gen_ai.operation.name`、`decision_core.py` `NaN/Inf` Fail-Closed 与 `P0` 硬拒关 `needs_llm_triage`、`rules_only_fallback_action`、`fairness_pareto.py` 权重方向（`0.6→1.6` 仅作离线诊断）、`verifier.py` 双模式（`adverse_action`/`internal_evidence`）、`auth.py` 未知 `kid` 返 `401` 与 RS256 `kid` 轮换、`pg_schema.sql` 补齐 4 表/3 列/`trg_pg_rule_refusal_no_reinsert`、`platform_runtime.py` `immediate_tx` 事务 Outbox + 退避重试 + `dead_letter`、以及 `ZenRuleEngineAdapter` 按 `mtime` 缓存。
+- **通用数据契约与统一 CLI**：`src/riskguard/data/{manifest,splitter,pit_join,blind_lock,adapter}.py`、`configs/datasets/*.yaml`（6 份清单）及 `[project.scripts] riskguard`（`datasets list` / `ingest` / `validate` / `split` / `train` / `eval-report` / `replay` / `serve` / `audit-export`）。
+- **Phase 4 模块化分域包**（零反向依赖 `gateway/`）：`src/riskguard/domains/origination/`（低成本瀑布流 + `ECOA/FCRA/CCD2` 不利行动通知）、`collections/`（`DPD` 分桶 + `FDCPA/Reg F` 7 天 7 次/静默时段硬锁）、`content_safety/`（`HMA 2.0` 感知哈希端口 + `NFKC`/同形字规范化 + 跨模态最大危害覆盖 + `EU DSA Art. 17` 理由声明）。
+- **真实 Kaggle 数据集实盘结果**（`reports/universal_kaggle_benchmarks_v6.json`，`blind_access_ledger.jsonl` 哈希链校验 `OK`）：
+
+| 数据集 | 切分契约 | 规模 | Blind Holdout `ROC / PR / KS` | `ECE` | Mondrian `Y=1` 覆盖 / 灰区率 | `Gini Stability` / 诚实备注 |
+| --- | --- | ---: | --- | ---: | --- | --- |
+| **IEEE-CIS Fraud** | `event_time_with_embargo` (`86400s`) | `590,540` | `0.8915 / 0.4890 / 0.6262` | `0.004763` | `91.04%` / `29.57%` | `+0.1135`；检出 `3,188` 个 `card1` 跨窗重叠 |
+| **Give Me Some Credit** | `cross_sectional_iid_only`（剔除 `age`） | `150,000` | `0.8613 / 0.3806 / 0.5781` | `0.005716` | `89.63%` / `35.13%` | **`NOT_APPLICABLE`**（无时间轴诚实降级） |
+| **ULB Credit Card Fraud** | `event_time_with_embargo` (`3600s`) | `284,807` | `0.8509 / 0.3826 / 0.6431` | `0.000147` | `83.33%` / `46.57%` | `-2.3310`；**诚实警示**：`Time` 列含 `1e+05`（已靠 `dtype_overrides` 修复），`scale_pos_weight=446.55` + `n_pos_val=28` 致 `platt_a=3e-6` 坍缩 |
 
 ## 可视化报告（Okabe-Ito 色盲安全 · 拆轴重绘）
 

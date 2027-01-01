@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -14,6 +15,7 @@ import numpy as np
 from prometheus_client import CollectorRegistry, Counter, Histogram, generate_latest
 
 from riskguard.config import load_yaml
+from riskguard.db import immediate_tx
 
 
 class PlatformMetrics:
@@ -183,7 +185,7 @@ def evaluate_circuit_breakers(
                 new_llm = False
         if apply_override:
             now = datetime.now(UTC).isoformat()
-            with db_lock:
+            with db_lock, immediate_tx(conn):
                 for t in trips:
                     eid = f"cb_{uuid.uuid4().hex[:12]}"
                     conn.execute(
@@ -249,47 +251,101 @@ def dispatch_pending_outbox(
     webhook_url: str | None = None,
     limit: int = 20,
     timeout_s: float = 5.0,
+    max_attempts: int = 5,
+    base_backoff_s: float = 10.0,
+    lease_seconds: float = 60.0,
 ) -> dict[str, Any]:
-    """Deliver pending outbox events to an external Case Management / CRM / SIEM webhook."""
+    """Deliver pending/retryable outbox events with atomic lease, pooled HTTP client, exponential backoff & DLQ."""
     target = (webhook_url or os.environ.get("RISKGUARD_WEBHOOK_URL", "")).strip()
     if not target:
-        return {"configured": False, "delivered": 0, "failed": 0, "skipped": 0}
-    with db_lock:
-        rows = [
+        return {"configured": False, "delivered": 0, "failed": 0, "dead_letter": 0, "skipped": 0}
+    now_dt = datetime.now(UTC)
+    now_iso = now_dt.isoformat()
+    now_ts = time.time()
+    lease_end = now_ts + lease_seconds
+    leased: list[dict[str, Any]] = []
+    with db_lock, immediate_tx(conn):
+        candidates = [
             dict(r)
             for r in conn.execute(
-                "SELECT * FROM outbox_events WHERE delivery_status = 'pending' ORDER BY created_at ASC LIMIT ?",
-                (limit,),
+                """
+                SELECT * FROM outbox_events
+                WHERE (
+                    (delivery_status = 'pending' AND (next_retry_at IS NULL OR next_retry_at <= ?))
+                    OR (delivery_status = 'in_progress' AND lease_expires_at IS NOT NULL AND lease_expires_at < ?)
+                )
+                ORDER BY created_at ASC LIMIT ?
+                """,
+                (now_iso, now_ts, limit),
             ).fetchall()
         ]
+        for r in candidates:
+            cur = conn.execute(
+                """
+                UPDATE outbox_events
+                SET delivery_status = 'in_progress', lease_expires_at = ?, updated_at = ?
+                WHERE event_id = ? AND delivery_status IN ('pending', 'in_progress')
+                """,
+                (lease_end, now_iso, r["event_id"]),
+            )
+            if cur.rowcount == 1:
+                leased.append(r)
+
     delivered = 0
     failed = 0
-    for r in rows:
-        now = datetime.now(UTC).isoformat()
-        try:
-            resp = httpx.post(
-                target,
-                json={
-                    "event_id": r["event_id"],
-                    "event_type": r["event_type"],
-                    "aggregate_id": r["aggregate_id"],
-                    "payload": json.loads(r["payload_json"]),
-                    "created_at": r["created_at"],
-                },
-                timeout=timeout_s,
-            )
-            resp.raise_for_status()
-            with db_lock:
-                conn.execute(
-                    "UPDATE outbox_events SET delivery_status='delivered', attempts=attempts+1, updated_at=? WHERE event_id=?",
-                    (now, r["event_id"]),
+    dead_letter = 0
+    with httpx.Client(timeout=timeout_s) as client:
+        for r in leased:
+            finish_dt = datetime.now(UTC)
+            finish_iso = finish_dt.isoformat()
+            next_attempts = int(r["attempts"]) + 1
+            try:
+                resp = client.post(
+                    target,
+                    json={
+                        "event_id": r["event_id"],
+                        "event_type": r["event_type"],
+                        "aggregate_id": r["aggregate_id"],
+                        "payload": json.loads(r["payload_json"]),
+                        "created_at": r["created_at"],
+                        "attempt": next_attempts,
+                    },
                 )
-            delivered += 1
-        except (httpx.HTTPError, OSError) as exc:
-            with db_lock:
-                conn.execute(
-                    "UPDATE outbox_events SET delivery_status='failed', attempts=attempts+1, last_error=?, updated_at=? WHERE event_id=?",
-                    (f"{type(exc).__name__}: {exc}", now, r["event_id"]),
-                )
-            failed += 1
-    return {"configured": True, "webhook_url": target, "delivered": delivered, "failed": failed}
+                resp.raise_for_status()
+                with db_lock, immediate_tx(conn):
+                    conn.execute(
+                        """
+                        UPDATE outbox_events
+                        SET delivery_status='delivered', attempts=?, lease_expires_at=NULL, next_retry_at=NULL, updated_at=?
+                        WHERE event_id=?
+                        """,
+                        (next_attempts, finish_iso, r["event_id"]),
+                    )
+                delivered += 1
+            except (httpx.HTTPError, OSError) as exc:
+                err_txt = f"{type(exc).__name__}: {exc}"
+                if next_attempts >= max_attempts:
+                    new_status = "dead_letter"
+                    retry_iso = None
+                    dead_letter += 1
+                else:
+                    new_status = "pending"
+                    delay_s = min(base_backoff_s * (2 ** (next_attempts - 1)), 3600.0)
+                    retry_iso = (finish_dt + timedelta(seconds=delay_s)).isoformat()
+                    failed += 1
+                with db_lock, immediate_tx(conn):
+                    conn.execute(
+                        """
+                        UPDATE outbox_events
+                        SET delivery_status=?, attempts=?, next_retry_at=?, lease_expires_at=NULL, last_error=?, updated_at=?
+                        WHERE event_id=?
+                        """,
+                        (new_status, next_attempts, retry_iso, err_txt, finish_iso, r["event_id"]),
+                    )
+    return {
+        "configured": True,
+        "webhook_url": target,
+        "delivered": delivered,
+        "failed": failed,
+        "dead_letter": dead_letter,
+    }

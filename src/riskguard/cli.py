@@ -1,0 +1,392 @@
+"""Unified `riskguard` CLI (zero heavy deps, argparse, --json stdout & standardized exit codes).
+
+Exit codes:
+  0 = ok
+  1 = runtime/unexpected error
+  2 = contract/schema/audit gate failed
+  3 = blind-test lock violation
+  4 = offline-online parity mismatch
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import zipfile
+from typing import Any
+
+import polars as pl
+
+from riskguard.config import REPO_ROOT
+from riskguard.data.manifest import DatasetManifest, SchemaRegistry
+from riskguard.data.splitter import split_by_manifest
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_CONTRACT_FAIL = 2
+EXIT_BLIND_LOCKED = 3
+EXIT_PARITY_MISMATCH = 4
+
+
+def _emit(payload: dict[str, Any], *, as_json: bool) -> None:
+    if as_json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        for k, v in payload.items():
+            print(f"{k}: {v}")
+
+
+def _safe_extract_zip(zip_path: pathlib.Path, dest_dir: pathlib.Path) -> list[str]:
+    """Extract ZIP entries safely preventing Zip Slip path traversal."""
+    root = dest_dir.resolve()
+    extracted: list[str] = []
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            target = (root / info.filename).resolve()
+            if not str(target).startswith(str(root)):
+                raise ValueError(f"ZIP_SLIP_BLOCKED: {info.filename!r}")
+        zf.extractall(root)
+        extracted = [i.filename for i in zf.infolist()]
+    return extracted
+
+
+def _build_polars_overrides(manifest: DatasetManifest) -> dict[str, Any]:
+    dtype_map: dict[str, Any] = {
+        "Float64": pl.Float64,
+        "Float32": pl.Float32,
+        "Int64": pl.Int64,
+        "Int32": pl.Int32,
+        "Utf8": pl.Utf8,
+        "String": pl.String,
+        "Boolean": pl.Boolean,
+    }
+    out: dict[str, Any] = {}
+    for col, dt_name in manifest.source.dtype_overrides.items():
+        if dt_name in dtype_map:
+            out[col] = dtype_map[dt_name]
+    return out
+
+
+def _load_manifest_frame(manifest: DatasetManifest, *, sample: int | None = None) -> tuple[pl.DataFrame, pathlib.Path]:
+    rp = manifest.resolved_data_path(REPO_ROOT)
+    if rp is None:
+        raise FileNotFoundError(
+            f"No local data file found for dataset={manifest.dataset_id!r} "
+            f"(checked {manifest.source.cached_parquet} and {manifest.source.paths})"
+        )
+    if rp.suffix.lower() == ".parquet":
+        lf = pl.scan_parquet(rp)
+        df = lf.head(sample).collect() if sample is not None else lf.collect()
+    elif rp.suffix.lower() == ".csv":
+        df = pl.read_csv(
+            rp,
+            n_rows=sample,
+            infer_schema_length=100000,
+            schema_overrides=_build_polars_overrides(manifest) or None,
+            null_values=["NA", "N/A", "null", "NULL", ""],
+        )
+    else:
+        raise ValueError(f"UNSUPPORTED_FORMAT: {rp.suffix}")
+    return df, rp
+
+
+def _validate_manifest_frame(df: pl.DataFrame, manifest: DatasetManifest) -> dict[str, Any]:
+    missing_cols = [c for c in manifest.roles.required_cols if c not in df.columns]
+    if manifest.roles.target_col not in df.columns and manifest.roles.target_col not in missing_cols:
+        missing_cols.append(manifest.roles.target_col)
+    null_ratios: dict[str, float] = {}
+    if df.height > 0:
+        for c in manifest.roles.required_cols:
+            if c in df.columns:
+                n_null = int(df.select(pl.col(c).null_count()).item())
+                if n_null > 0:
+                    null_ratios[c] = round(n_null / df.height, 6)
+    target_ok = False
+    pos_rate: float | None = None
+    if manifest.roles.target_col in df.columns and df.height > 0:
+        uniq = sorted(set(df.select(pl.col(manifest.roles.target_col).drop_nulls().unique()).to_series().to_list()))
+        target_ok = all(v in (0, 1) and not isinstance(v, str) for v in uniq)
+        pos_rate = round(float(df.select(pl.col(manifest.roles.target_col).cast(pl.Float64).mean()).item() or 0.0), 6)
+    # Verify custom sentinel counts
+    custom_hits: dict[str, int] = {}
+    for col, svals in manifest.missing_sentinels.custom_sentinels.items():
+        if col in df.columns:
+            custom_hits[col] = int(df.filter(pl.col(col).is_in(svals)).height)
+    passed = (len(missing_cols) == 0) and target_ok
+    return {
+        "dataset_id": manifest.dataset_id,
+        "schema_sha256": manifest.schema_sha256(),
+        "n_rows": int(df.height),
+        "n_cols": int(df.width),
+        "missing_required_cols": missing_cols,
+        "target_binary_ok": target_ok,
+        "pos_rate": pos_rate,
+        "null_ratios_required": null_ratios,
+        "custom_sentinel_hits": custom_hits,
+        "has_temporal_axis": manifest.split.has_temporal_axis,
+        "oot_metrics_applicable": manifest.split.has_temporal_axis,
+        "passed": passed,
+    }
+
+
+def _cmd_datasets(args: argparse.Namespace) -> int:
+    reg = SchemaRegistry()
+    rows = reg.summary()
+    if args.json:
+        print(json.dumps({"datasets": rows, "count": len(rows)}, ensure_ascii=False, indent=2))
+    else:
+        print(f"Registered datasets ({len(rows)}):")
+        for r in rows:
+            st = f"LOCAL ({r['local_path']})" if r["local_available"] else "MISSING"
+            print(f"  - {r['dataset_id']:28s} | {r['domain']:20s} | {r['split_strategy']:26s} | {st}")
+    return EXIT_OK
+
+
+def _cmd_ingest(args: argparse.Namespace) -> int:
+    reg = SchemaRegistry()
+    m = reg.get(args.dataset)
+    src = pathlib.Path(args.source).resolve()
+    if not src.exists():
+        _emit({"ok": False, "error": f"Source not found: {src}"}, as_json=args.json)
+        return EXIT_ERROR
+    out_pq = pathlib.Path(args.out).resolve() if args.out else (REPO_ROOT / (m.source.cached_parquet or f"data/{m.dataset_id}.parquet"))
+    out_pq.parent.mkdir(parents=True, exist_ok=True)
+    if src.suffix.lower() == ".zip":
+        tmp_dir = out_pq.parent / f".unpack_{m.dataset_id}"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        files = _safe_extract_zip(src, tmp_dir)
+        csv_candidates = [tmp_dir / f for f in files if f.lower().endswith(".csv")]
+        if not csv_candidates:
+            _emit({"ok": False, "error": "No CSV inside ZIP"}, as_json=args.json)
+            return EXIT_CONTRACT_FAIL
+        df = pl.read_csv(csv_candidates[0], infer_schema_length=20000)
+    elif src.suffix.lower() == ".csv":
+        df = pl.read_csv(
+            src,
+            infer_schema_length=100000,
+            schema_overrides=_build_polars_overrides(m) or None,
+            null_values=["NA", "N/A", "null", "NULL", ""],
+        )
+    elif src.suffix.lower() == ".parquet":
+        df = pl.read_parquet(src)
+    else:
+        _emit({"ok": False, "error": f"Unsupported source extension: {src.suffix}"}, as_json=args.json)
+        return EXIT_CONTRACT_FAIL
+    tmp_pq = out_pq.with_suffix(".parquet.tmp")
+    df.write_parquet(tmp_pq, compression="zstd")
+    tmp_pq.replace(out_pq)
+    val = _validate_manifest_frame(df, m)
+    _emit({"ok": val["passed"], "parquet": str(out_pq), "validation": val}, as_json=args.json)
+    return EXIT_OK if val["passed"] else EXIT_CONTRACT_FAIL
+
+
+def _cmd_validate(args: argparse.Namespace) -> int:
+    reg = SchemaRegistry()
+    m = reg.get(args.dataset)
+    df, rp = _load_manifest_frame(m, sample=args.sample)
+    rep = _validate_manifest_frame(df, m)
+    rep["source_path"] = str(rp)
+    _emit(rep, as_json=args.json)
+    return EXIT_OK if rep["passed"] else EXIT_CONTRACT_FAIL
+
+
+def _cmd_split(args: argparse.Namespace) -> int:
+    reg = SchemaRegistry()
+    m = reg.get(args.dataset)
+    df, rp = _load_manifest_frame(m, sample=args.sample)
+    sp = split_by_manifest(df, m, unlock_blind=False)
+    out = {
+        "dataset_id": m.dataset_id,
+        "source_path": str(rp),
+        "schema_sha256": m.schema_sha256(),
+        "split_mode": sp.split_mode,
+        "evaluation_validity": sp.evaluation_validity,
+        "blind_split_name": sp.blind_split_name,
+        "oot_metrics_applicable": sp.oot_metrics_applicable,
+        "warnings": sp.warnings,
+        "stats": sp.stats,
+    }
+    _emit(out, as_json=args.json)
+    return EXIT_OK
+
+
+def _cmd_train(args: argparse.Namespace) -> int:
+    from riskguard.modeling.universal_pipeline import run_universal_train_eval
+
+    reg = SchemaRegistry()
+    m = reg.get(args.dataset)
+    df, rp = _load_manifest_frame(m, sample=args.sample)
+    val = _validate_manifest_frame(df, m)
+    if not val["passed"]:
+        _emit({"ok": False, "error": "CONTRACT_VALIDATION_FAILED", "validation": val}, as_json=args.json)
+        return EXIT_CONTRACT_FAIL
+    out_dir = pathlib.Path(args.out_dir).resolve() if args.out_dir else (REPO_ROOT / "reports" / "artifacts" / f"universal_{m.dataset_id}")
+    rep = run_universal_train_eval(
+        df,
+        m,
+        out_dir=out_dir,
+        unlock_blind=bool(args.unlock_blind),
+        eval_id=args.eval_id,
+        ledger_path=REPO_ROOT / "reports" / "blind_access_ledger.jsonl",
+        n_estimators=int(args.n_estimators),
+    )
+    rep["source_path"] = str(rp)
+    _emit(rep, as_json=args.json)
+    return EXIT_OK
+
+
+def _cmd_eval_report(args: argparse.Namespace) -> int:
+    reg = SchemaRegistry()
+    m = reg.get(args.dataset)
+    found: dict[str, Any] = {}
+    for rel in m.reference_reports:
+        p = REPO_ROOT / rel
+        if p.exists():
+            found[rel] = json.loads(p.read_text(encoding="utf-8"))
+    out = {
+        "dataset_id": m.dataset_id,
+        "domain": m.domain,
+        "evaluation_validity": "CAUSAL_TEMPORAL_OOT" if m.split.has_temporal_axis else "CROSS_SECTIONAL_IID_ONLY",
+        "oot_metrics_applicable": m.split.has_temporal_axis,
+        "locked_blind_report": m.split.locked_blind_report,
+        "available_reports": sorted(found.keys()),
+        "metrics_note": "NOT_APPLICABLE_FOR_OOT" if not m.split.has_temporal_axis else "See reference reports",
+    }
+    if "reports/ieee_cis_stage2_report.json" in found:
+        r = found["reports/ieee_cis_stage2_report.json"]
+        out["ieee_oot_m5"] = r.get("metrics_oot_m5")
+        out["ieee_mondrian_cp"] = r.get("mondrian_cp_oot_m5")
+    if "reports/m7_blind_test_result.json" in found:
+        r = found["reports/m7_blind_test_result.json"]
+        out["baf_m7_champion"] = r.get("metrics_m7", {}).get("champion_no_age")
+        out["baf_m7_challenger"] = r.get("metrics_m7", {}).get("challenger_no_age")
+    _emit(out, as_json=args.json)
+    return EXIT_OK
+
+
+def _cmd_replay(args: argparse.Namespace) -> int:
+    from riskguard.gateway.replay_cli import replay_audit_db
+
+    v2_pol = REPO_ROOT / "reports" / "frozen_policy_m6_v2.json"
+    pol = pathlib.Path(args.policy) if args.policy else (v2_pol if v2_pol.exists() else REPO_ROOT / "reports" / "frozen_policy_m6.json")
+    rules = pathlib.Path(args.rules) if args.rules else (REPO_ROOT / "configs" / "hard_rules_v1.yaml")
+    res = replay_audit_db(pathlib.Path(args.db), pol, rules)
+    _emit(res, as_json=args.json)
+    return EXIT_OK if res["passed"] else EXIT_PARITY_MISMATCH
+
+
+def _cmd_audit_export(args: argparse.Namespace) -> int:
+    import importlib.util
+
+    audit_py = REPO_ROOT / "scripts" / "publish_audit.py"
+    spec = importlib.util.spec_from_file_location("publish_audit", audit_py)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    hits = mod.scan_dir(pathlib.Path(args.target).resolve())
+    out = {"status": "PASS" if not hits else "FAIL", "count": len(hits), "findings": hits[:40]}
+    _emit(out, as_json=args.json)
+    return EXIT_OK if not hits else EXIT_CONTRACT_FAIL
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    import uvicorn
+
+    if args.artifact_manifest:
+        reg = SchemaRegistry()
+        m = reg.get(args.dataset)
+        from riskguard.data.adapter import verify_artifact_manifest
+
+        verify_artifact_manifest(pathlib.Path(args.artifact_manifest), expected_dataset_manifest=m)
+    uvicorn.run("riskguard.gateway.api:app", host=args.host, port=args.port)
+    return EXIT_OK
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="riskguard", description="RiskGuard unified multi-dataset & governance CLI.")
+    p.add_argument("--json", action="store_true", help="Emit machine-readable JSON to stdout.")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_ds = sub.add_parser("datasets", help="Manage registered DatasetManifests.")
+    ds_sub = p_ds.add_subparsers(dest="ds_cmd", required=True)
+    p_ls = ds_sub.add_parser("list", help="List all registered datasets and local availability.")
+    p_ls.add_argument("--json", action="store_true", default=False)
+
+    p_ing = sub.add_parser("ingest", help="Convert CSV/ZIP/Parquet into Zstd Parquet and validate contract.")
+    p_ing.add_argument("--dataset", required=True)
+    p_ing.add_argument("--source", required=True)
+    p_ing.add_argument("--out", default=None)
+    p_ing.add_argument("--json", action="store_true", default=False)
+
+    p_val = sub.add_parser("validate", help="Validate local dataset against DatasetManifest contract.")
+    p_val.add_argument("--dataset", required=True)
+    p_val.add_argument("--sample", type=int, default=None)
+    p_val.add_argument("--json", action="store_true", default=False)
+
+    p_sp = sub.add_parser("split", help="Inspect causal split, embargo, maturity censoring & blind lock.")
+    p_sp.add_argument("--dataset", required=True)
+    p_sp.add_argument("--sample", type=int, default=None)
+    p_sp.add_argument("--json", action="store_true", default=False)
+
+    p_tr = sub.add_parser("train", help="Run universal causal train/eval pipeline driven by DatasetManifest.")
+    p_tr.add_argument("--dataset", required=True)
+    p_tr.add_argument("--out-dir", default=None)
+    p_tr.add_argument("--sample", type=int, default=None)
+    p_tr.add_argument("--n-estimators", type=int, default=300)
+    p_tr.add_argument("--unlock-blind", action="store_true", default=False)
+    p_tr.add_argument("--eval-id", default=None)
+    p_tr.add_argument("--json", action="store_true", default=False)
+
+    p_er = sub.add_parser("eval-report", help="Summarize locked/available evaluation reports for a dataset.")
+    p_er.add_argument("--dataset", required=True)
+    p_er.add_argument("--json", action="store_true", default=False)
+
+    p_rp = sub.add_parser("replay", help="Replay SQLite decisions deterministically using shared PolicyBundle.")
+    p_rp.add_argument("--db", required=True)
+    p_rp.add_argument("--policy", default=None)
+    p_rp.add_argument("--rules", default=None)
+    p_rp.add_argument("--json", action="store_true", default=False)
+
+    p_ae = sub.add_parser("audit-export", help="Run publish_audit secret/PII gate before external export.")
+    p_ae.add_argument("--target", default=".")
+    p_ae.add_argument("--json", action="store_true", default=False)
+
+    p_sv = sub.add_parser("serve", help="Start FastAPI decision gateway (with optional manifest fail-closed check).")
+    p_sv.add_argument("--host", default="127.0.0.1")
+    p_sv.add_argument("--port", type=int, default=8000)
+    p_sv.add_argument("--dataset", default="baf")
+    p_sv.add_argument("--artifact-manifest", default=None)
+    p_sv.add_argument("--json", action="store_true", default=False)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.cmd == "datasets" and args.ds_cmd == "list":
+            return _cmd_datasets(args)
+        if args.cmd == "ingest":
+            return _cmd_ingest(args)
+        if args.cmd == "validate":
+            return _cmd_validate(args)
+        if args.cmd == "split":
+            return _cmd_split(args)
+        if args.cmd == "train":
+            return _cmd_train(args)
+        if args.cmd == "eval-report":
+            return _cmd_eval_report(args)
+        if args.cmd == "replay":
+            return _cmd_replay(args)
+        if args.cmd == "audit-export":
+            return _cmd_audit_export(args)
+        if args.cmd == "serve":
+            return _cmd_serve(args)
+        return EXIT_ERROR
+    except Exception as exc:  # noqa: BLE001 - top-level CLI boundary emits structured JSON errors
+        _emit({"ok": False, "error_type": type(exc).__name__, "error": str(exc)}, as_json=bool(getattr(args, "json", False)))
+        return EXIT_ERROR
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
