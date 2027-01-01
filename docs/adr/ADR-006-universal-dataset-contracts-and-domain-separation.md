@@ -1,0 +1,18 @@
+# ADR-006: Universal Dataset Contracts, Modular Domain Separation & Zero-Leakage Multi-Benchmark Governance
+
+- **Status**: Accepted (`2027-01-01`)
+- **Context**: Following the 10-way independent architecture audit (`9/10` Google Web Neon `verdict: ok`, `03-modeling` timed out and audited locally), RiskGuard v6.0 had three structural bottlenecks:
+  1. Hardcoded Feedzai BAF columns (`month`, `fraud_bool`, `customer_age`, `proposed_credit_limit`) across `shared_features.py`, `api.py`, `replay_cli.py`, and modeling modules.
+  2. Dual-path drift (`ZenEngine` vs Python rule loop, `schema.sql` vs `pg_schema.sql`, `api.py` vs `replay_cli.py` policy loader, `otel_genai.py` `"name"` redaction bug, inverted `0.6` fairness reweight).
+  3. No formal boundary separating reusable risk governance primitives from credit-domain sub-contexts (origination/pricing/collections) or content-safety pipelines (HMA 2.0/DSA).
+- **Decision**:
+  1. **Universal Manifest-Driven Data Layer**: Introduce Pydantic v2 `DatasetManifest` (`configs/datasets/*.yaml`), `SchemaRegistry`, `TemporalSplitter`, `apply_label_maturity_filter` (two-sided truncation), `point_in_time_asof_join` (backward ASOF + row conservation), `BlindLockGuard` (SHA-256 hash-chained `reports/blind_access_ledger.jsonl`), and fail-closed `ArtifactManifest`.
+  2. **Temporal Honesty Downgrade**: Datasets lacking a timestamp/period axis (e.g., *Give Me Some Credit*) must declare `has_temporal_axis=false` and `strategy='cross_sectional_iid_only'`; holdouts are named `blind_holdout_iid` and `OOT` / `Gini Stability` are reported strictly as `NOT_APPLICABLE`.
+  3. **Unified `riskguard` CLI**: Register `[project.scripts] riskguard = "riskguard.cli:main"` using zero-dependency `argparse`, `--json` output, standardized exit codes (`0/1/2/3/4`), and manifest `dtype_overrides` (validated against real ULB CSV `1e+05` scientific notation).
+  4. **Modular Monolith Domain Separation** (no premature multi-service split): Add isolated packages `src/riskguard/domains/{origination,collections,content_safety}/` with AST unit tests forbidding reverse imports into `riskguard.gateway.*`.
+  5. **Strict Zero-Leakage Kaggle Optimization Policy**: Ban `train+test` concatenation, test-set group-mean post-processing, and post-hoc blind-set tuning. Keep `reports/m7_blind_test_result.json` immutable.
+- **Verified Evidence** (`reports/universal_kaggle_benchmarks_v6.json`, `reports/competition_upgrades_v62.json`):
+  - **Give Me Some Credit** (`150k`, `cross_sectional_iid_only`, `age` excluded): `96/98` sentinel handling + missing-income `DebtRatio` split + 4-model blend lifted `ROC 0.8613 → 0.8646 (+0.00334)` and `PR 0.3806 → 0.4018 (+0.02112)`.
+  - **ULB Credit Card** (`284,807`, `embargo=3600s`, `n_pos=12` blind): removing extreme `scale_pos_weight=446.55` + scale-safe Platt restored `platt_a` from `3e-6 → 0.9839`, lifted `ROC 0.8509 → 0.9649`, `PR 0.3826 → 0.4965`, and cut `gray_zone_rate 46.57% → 14.48%`.
+  - **IEEE-CIS 434→506 cols** (`590,540`, causal `M0-M2/M3/M4/M5`): Bayesian-smoothed train-only encodings + `D1-D15` anchor days + multi-UID `1h/24h/7d` rolling stats lifted `OOT M5 PR-AUC 0.4866 (v1) / 0.4922 (T4×2) → 0.5145`, `R@1%FPR 41.27% → 43.24%`, `R@5%FPR 59.83% → 61.80%`, `top-2% precision 67.10% → 68.96%`. `M5 ROC=0.8947` (`-0.0012` vs `T4×2`), revealing `D*_anchor_day` cohort-date decay across 3 months (future work: train-internal time-consistency pruning).
+- **Consequences**: All new tabular benchmarks onboard via YAML manifests instead of bespoke scripts; public exports remain gated by `scripts/publish_audit.py` (`PASS count=0`).

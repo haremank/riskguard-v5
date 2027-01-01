@@ -105,5 +105,8 @@ uvicorn riskguard.gateway.api:app --host 127.0.0.1 --port 8000
 - [ADR-002](docs/adr/ADR-002-cost-ratio-grid-and-delayed-labels.md) — 成本比网格与延迟标签隔离
 - [ADR-003](docs/adr/ADR-003-sqlite-wal-lease-and-single-writer.md) — SQLite WAL 短事务与租约回收
 - [ADR-004](docs/adr/ADR-004-ui-svg-vs-echarts-and-no-dbos.md) — 纯语义 SVG 拒绝 ECharts/React，以及拒绝嵌入式 DBOS
+- [ADR-005](docs/adr/ADR-005-label-shift-vs-covariate-cp-and-ecoa-lda.md) — 协变量漂移加权 CP 与 ECOA 合规公平性缓解
+- [ADR-006](docs/adr/ADR-006-universal-dataset-contracts-and-domain-separation.md) — 通用数据契约、统一 CLI 与模块化分域隔离
+- [docs/USAGE_AND_CLI_GUIDE.md](docs/USAGE_AND_CLI_GUIDE.md) — `riskguard` CLI 使用手册、多数据集接入与 Kaggle 优化指南
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FAILURE_GALLERY.md](docs/FAILURE_GALLERY.md) · [docs/METRICS_SPEC.md](docs/METRICS_SPEC.md) · [docs/RISK_COMMITTEE_MEMO.md](docs/RISK_COMMITTEE_MEMO.md)
 - [scripts/publish_audit.py](scripts/publish_audit.py) · [scripts/check_doc_script_sync.py](scripts/check_doc_script_sync.py)

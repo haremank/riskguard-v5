@@ -19,6 +19,9 @@ REQUIRED_PATHS = [
     "docs/adr/ADR-002-cost-ratio-grid-and-delayed-labels.md",
     "docs/adr/ADR-003-sqlite-wal-lease-and-single-writer.md",
     "docs/adr/ADR-004-ui-svg-vs-echarts-and-no-dbos.md",
+    "docs/adr/ADR-005-label-shift-vs-covariate-cp-and-ecoa-lda.md",
+    "docs/adr/ADR-006-universal-dataset-contracts-and-domain-separation.md",
+    "docs/USAGE_AND_CLI_GUIDE.md",
 ]
 
 REQUIRED_REPORT_META = ("generated_at", "git_sha", "llm_mode")
