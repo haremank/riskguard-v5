@@ -1,0 +1,42 @@
+{
+  "generated_at": "2027-01-01T10:14:02.142535+00:00",
+  "data_regime": "semi_synthetic_logged_propensity",
+  "honest_boundary": "BAF contains strictly observational (X, y) data without randomized friction logs. This module attaches a synthetic logged propensity policy and imperfect analyst TPR/FPR (replacing the naive 100% accuracy assumption) solely to validate Doubly Robust (DR-OPE) bias/variance behavior vs IPS/DM. It does NOT claim measured causal uplift on real BAF drop-offs.",
+  "n_mc_trials": 20,
+  "sample_n": 25000,
+  "target_policy": "step_up_or_review if challenger_prob >= 0.01960784",
+  "target_policy_flag_rate": 0.0909,
+  "simulation_params": {
+    "fn_fp_ratio": 20.0,
+    "good_dropoff_step_up": 0.2,
+    "fraud_deterrence_step_up": 0.35,
+    "analyst_tpr": 0.82,
+    "analyst_fpr": 0.06,
+    "effective_fraud_caught": 0.6165,
+    "effective_good_lost": 0.224
+  },
+  "monte_carlo_summary": {
+    "oracle_value_example": 0.78349,
+    "dm_mean_abs_bias": 0.00662,
+    "ips_mean_abs_bias": 0.01312,
+    "dr_mean_abs_bias": 0.00724,
+    "dr_mean_rel_bias_pct": 0.924,
+    "ips_mean_se": 0.01526,
+    "dr_mean_se": 0.01501,
+    "se_reduction_dr_vs_ips_pct": 1.58
+  },
+  "last_trial_detail": {
+    "dm": 0.79116,
+    "ips": 0.76567,
+    "ips_se": 0.0154,
+    "snips": 0.72484,
+    "dr": 0.77449,
+    "dr_se": 0.01515,
+    "oracle_value": 0.78349,
+    "dm_bias": 0.00767,
+    "ips_bias": -0.01782,
+    "dr_bias": -0.009,
+    "dr_rel_bias_pct": 1.148,
+    "ips_rel_bias_pct": 2.274
+  }
+}

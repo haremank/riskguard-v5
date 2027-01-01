@@ -1,0 +1,49 @@
+name: ci-pg16-concurrency
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/ci-pg16-concurrency.yml"
+      - "tests/test_pg16_skip_locked.py"
+      - "src/riskguard/db.py"
+      - "src/riskguard/sql/**"
+  pull_request:
+    paths:
+      - ".github/workflows/ci-pg16-concurrency.yml"
+      - "tests/test_pg16_skip_locked.py"
+      - "src/riskguard/db.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pg16-skip-locked:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: rg_ci
+          POSTGRES_PASSWORD: rg_ci_password
+          POSTGRES_DB: riskguard_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U rg_ci -d riskguard_ci"
+          --health-interval=5s
+          --health-timeout=3s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install minimal PG16 test dependencies
+        run: python -m pip install --upgrade pip pytest "psycopg[binary]>=3.2"
+      - name: Run 8-worker FOR UPDATE SKIP LOCKED concurrency test
+        env:
+          RISKGUARD_PG_DSN: postgresql://rg_ci:rg_ci_password@127.0.0.1:5432/riskguard_ci
+        run: pytest -v tests/test_pg16_skip_locked.py

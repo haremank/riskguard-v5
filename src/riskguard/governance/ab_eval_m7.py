@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 import numpy as np
 import polars as pl
-from scipy.stats import binomtest
+from scipy.stats import binomtest, hypergeom
 
 from riskguard.agents.gray_zone_loop import execute_gray_zone_investigation
 from riskguard.config import REPO_ROOT, load_yaml
@@ -61,7 +61,7 @@ def exact_mcnemar(a_ok: list[bool], b_ok: list[bool]) -> dict[str, Any]:
 def _git_sha() -> str:
     try:
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, text=True).strip()
-    except Exception:
+    except (OSError, subprocess.CalledProcessError):
         return "unknown"
 
 
@@ -202,7 +202,7 @@ def _make_live_skeptic_callable(
             content = _strip_json_fences(str(body["choices"][0]["message"]["content"] or ""))
             parsed = json.loads(content)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("veto_relaxation"), bool):
-                raise ValueError("INVALID_SKEPTIC_JSON")
+                raise TypeError("INVALID_SKEPTIC_JSON")
             stats["raw_votes"].append({
                 "veto_relaxation": bool(parsed["veto_relaxation"]),
                 "reason_code": str(parsed.get("reason_code") or "UNKNOWN"),
@@ -242,6 +242,41 @@ def _compute_cost_table(y_true_list: list[int], veto_list: list[bool]) -> dict[s
         "normalized_cost_20_to_1": round((20 * fn + fp) / n, 4),
         "normalized_cost_50_to_1": round((50 * fn + fp) / n, 4),
     }
+
+
+def hypergeom_left_tail_p(tp: int, n_total: int, n_pos: int, n_flagged: int) -> float:
+    """Exact one-sided hypergeometric p-value P(TP <= tp | n_flagged flags, n_pos frauds in n_total)."""
+    if n_total <= 0 or n_pos <= 0 or n_flagged <= 0:
+        return 1.0
+    return round(float(hypergeom.cdf(tp, n_total, n_pos, n_flagged)), 6)
+
+
+def ipw_expected_cost_bootstrap(
+    y_true: list[int],
+    veto_flags: list[bool],
+    ipw_weights: list[float],
+    *,
+    fn_fp_ratio: float,
+    n_boot: int = 1000,
+    seed: int = 20270101,
+) -> dict[str, float]:
+    """Compute IPW-weighted normalized expected cost with stratified bootstrap 95% CI."""
+    y = np.asarray(y_true, dtype=np.int64)
+    v = np.asarray(veto_flags, dtype=bool)
+    w = np.asarray(ipw_weights, dtype=np.float64)
+    if y.size == 0 or float(w.sum()) <= 0:
+        return {"mean": 0.0, "ci95_low": 0.0, "ci95_high": 0.0}
+    losses = np.where((y == 1) & (~v), fn_fp_ratio, np.where((y == 0) & v, 1.0, 0.0))
+    point = float(np.sum(w * losses) / np.sum(w))
+    rng = np.random.default_rng(seed)
+    boots = np.empty(n_boot, dtype=np.float64)
+    idx_all = np.arange(y.size)
+    for b in range(n_boot):
+        samp = rng.choice(idx_all, size=y.size, replace=True)
+        ws = w[samp]
+        boots[b] = float(np.sum(ws * losses[samp]) / max(float(ws.sum()), 1e-9))
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return {"mean": round(point, 5), "ci95_low": round(float(lo), 5), "ci95_high": round(float(hi), 5)}
 
 
 def run_ab_benchmark(
@@ -285,7 +320,7 @@ def run_ab_benchmark(
     X_m7, y_m7 = extract_features_and_label(df_m7, include_protected=False)
     p_champ_m7 = champ.predict_proba_batch(X_m7)
     p_chall_m7 = chall.predict_proba_batch(X_m7)
-    acts_m7, csets_m7, _ = apply_policy_batch(X_m7, p_champ_m7, p_chall_m7, rule_cfg, policy)
+    acts_m7, _csets_m7, _ = apply_policy_batch(X_m7, p_champ_m7, p_chall_m7, rule_cfg, policy)
 
     # Stratified quotas: 25 reject, 25 manual_review, 25 step_up_cap, 25 approve (exact IPW weights stored!)
     rng = np.random.default_rng(20270101)
@@ -301,7 +336,7 @@ def run_ab_benchmark(
         take = min(want, len(idxs))
         chosen = rng.choice(idxs, size=take, replace=False).tolist()
         ipw = (len(idxs) / take) if take > 0 else 0.0
-        strata_meta[s_name] = {"pop_n": int(len(idxs)), "sample_n": int(take), "ipw_weight": round(ipw, 4)}
+        strata_meta[s_name] = {"pop_n": len(idxs), "sample_n": int(take), "ipw_weight": round(ipw, 4)}
         for i in chosen:
             sampled.append((int(i), s_name, ipw))
     sampled = sampled[:n_cases]

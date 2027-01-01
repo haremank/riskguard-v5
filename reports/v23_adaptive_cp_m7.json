@@ -1,0 +1,47 @@
+{
+  "generated_at": "2027-01-01T10:14:48.270280+00:00",
+  "audit_type": "post_blind_readonly_diagnostic",
+  "domain_classifier_m5_vs_m7_auroc": 0.9815,
+  "density_ratio_ess_audit": {
+    "raw_ess_ratio": 0.0148,
+    "clipped_ess_ratio": 0.2325,
+    "clip_bounds": [
+      0.2,
+      5.0
+    ],
+    "min_ess_ratio_guard": 0.2,
+    "ess_guard_triggered_fallback": false
+  },
+  "fixed_mondrian_m5_on_m7": {
+    "q0": 0.03821339,
+    "q1": 0.99635833,
+    "marginal_coverage": 0.956022,
+    "class0_coverage": 0.95725,
+    "class1_coverage": 0.87395,
+    "gray_zone_rate": 0.224993,
+    "empty_set_rate": 0.0
+  },
+  "weighted_mondrian_on_m7": {
+    "q0": 0.03546771,
+    "q1": 0.99756439,
+    "n0": 117912,
+    "n1": 1411,
+    "marginal_coverage": 0.952366,
+    "class0_coverage": 0.953152,
+    "class1_coverage": 0.89986,
+    "gray_zone_rate": 0.280289,
+    "empty_set_rate": 0.0
+  },
+  "delayed_aci_on_m7": {
+    "alpha_target": 0.1,
+    "gamma": 0.02,
+    "label_lag_batches": 1,
+    "final_alpha_t": 0.09213,
+    "n_batches": 20,
+    "marginal_coverage": 0.956094,
+    "class0_coverage": 0.95725,
+    "class1_coverage": 0.878852,
+    "gray_zone_rate": 0.236889,
+    "empty_set_rate": 0.0
+  }
+}

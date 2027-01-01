@@ -1,0 +1,196 @@
+{
+  "generated_at": "2027-01-01T10:21:50.887991+00:00",
+  "data_regime": "real_baf_tabular_plus_semi_synthetic_appeal_text",
+  "llm_mode": "live_openai_compatible:wb/deepseek-v4.1-flash",
+  "corpus_sha256": "a897d1706bf06950f7b3af59d5ff9384e01cc8ee02f5fcbcdc2569796ce23d60",
+  "sample_design": {
+    "n_total": 200,
+    "n_fraud": 50,
+    "n_good": 150,
+    "fraud_rate": 0.25,
+    "text_kind_counts": {
+      "noise": 76,
+      "mitigating": 77,
+      "contradiction": 30,
+      "benign_discrepancy": 15,
+      "ambiguous_plausible": 2
+    }
+  },
+  "honest_boundary": "Tabular features & fraud labels come strictly from BAF M7 borderline tiers (step_up_cap + manual_review). Appeal/KYC excerpts are semi-synthetic controlled evidence (frozen SHA-256 JSONL) to test the 2x2 information-asymmetry hypothesis: whether bounded log-odds LLM triage adds real value ONLY when unstructured text carries signal beyond tabular features. No claim of real-world appeal corpus accuracy.",
+  "arms": {
+    "arm0_tabular_deterministic": {
+      "roc_auc": 0.7303,
+      "pr_auc": 0.4791,
+      "costs_at_bayes_tau": {
+        "10_to_1": {
+          "tau": 0.0909,
+          "tp": 11,
+          "fp": 6,
+          "fn": 39,
+          "tn": 144,
+          "recall": 0.22,
+          "fpr": 0.04,
+          "normalized_cost": 1.98,
+          "hypergeom_left_tail_p": 0.999957
+        },
+        "20_to_1": {
+          "tau": 0.0476,
+          "tp": 23,
+          "fp": 15,
+          "fn": 27,
+          "tn": 135,
+          "recall": 0.46,
+          "fpr": 0.1,
+          "normalized_cost": 2.775,
+          "hypergeom_left_tail_p": 1.0
+        },
+        "50_to_1": {
+          "tau": 0.0196,
+          "tp": 31,
+          "fp": 43,
+          "fn": 19,
+          "tn": 107,
+          "recall": 0.62,
+          "fpr": 0.2867,
+          "normalized_cost": 4.965,
+          "hypergeom_left_tail_p": 0.999993
+        }
+      }
+    },
+    "arm1_tabular_plus_llm_neg_control": {
+      "roc_auc": 0.7109,
+      "pr_auc": 0.475,
+      "costs_at_bayes_tau": {
+        "10_to_1": {
+          "tau": 0.0909,
+          "tp": 18,
+          "fp": 12,
+          "fn": 32,
+          "tn": 138,
+          "recall": 0.36,
+          "fpr": 0.08,
+          "normalized_cost": 1.66,
+          "hypergeom_left_tail_p": 0.999999
+        },
+        "20_to_1": {
+          "tau": 0.0476,
+          "tp": 25,
+          "fp": 33,
+          "fn": 25,
+          "tn": 117,
+          "recall": 0.5,
+          "fpr": 0.22,
+          "normalized_cost": 2.665,
+          "hypergeom_left_tail_p": 0.999941
+        },
+        "50_to_1": {
+          "tau": 0.0196,
+          "tp": 38,
+          "fp": 71,
+          "fn": 12,
+          "tn": 79,
+          "recall": 0.76,
+          "fpr": 0.4733,
+          "normalized_cost": 3.355,
+          "hypergeom_left_tail_p": 0.99992
+        }
+      },
+      "llm_telemetry": {
+        "calls": 200,
+        "errors": 0,
+        "schema_validation_fails": 0,
+        "total_tokens": 60656,
+        "latency_p50_ms": 1056.92,
+        "latency_p95_ms": 2233.93,
+        "mean_abs_log_odds_delta": 0.5643
+      }
+    },
+    "arm2_multimodal_bounded_log_odds_llm": {
+      "roc_auc": 0.8475,
+      "pr_auc": 0.7089,
+      "costs_at_bayes_tau": {
+        "10_to_1": {
+          "tau": 0.0909,
+          "tp": 20,
+          "fp": 6,
+          "fn": 30,
+          "tn": 144,
+          "recall": 0.4,
+          "fpr": 0.04,
+          "normalized_cost": 1.53,
+          "hypergeom_left_tail_p": 1.0
+        },
+        "20_to_1": {
+          "tau": 0.0476,
+          "tp": 27,
+          "fp": 12,
+          "fn": 23,
+          "tn": 138,
+          "recall": 0.54,
+          "fpr": 0.08,
+          "normalized_cost": 2.36,
+          "hypergeom_left_tail_p": 1.0
+        },
+        "50_to_1": {
+          "tau": 0.0196,
+          "tp": 35,
+          "fp": 36,
+          "fn": 15,
+          "tn": 114,
+          "recall": 0.7,
+          "fpr": 0.24,
+          "normalized_cost": 3.93,
+          "hypergeom_left_tail_p": 1.0
+        }
+      },
+      "llm_telemetry": {
+        "calls": 200,
+        "errors": 2,
+        "schema_validation_fails": 2,
+        "total_tokens": 88583,
+        "latency_p50_ms": 998.63,
+        "latency_p95_ms": 1882.31,
+        "mean_abs_log_odds_delta": 0.3732
+      }
+    },
+    "arm3_multimodal_tfidf_lr_oof": {
+      "roc_auc": 1.0,
+      "pr_auc": 1.0,
+      "costs_at_bayes_tau": {
+        "10_to_1": {
+          "tau": 0.0909,
+          "tp": 50,
+          "fp": 0,
+          "fn": 0,
+          "tn": 150,
+          "recall": 1.0,
+          "fpr": 0.0,
+          "normalized_cost": 0.0,
+          "hypergeom_left_tail_p": 1.0
+        },
+        "20_to_1": {
+          "tau": 0.0476,
+          "tp": 50,
+          "fp": 1,
+          "fn": 0,
+          "tn": 149,
+          "recall": 1.0,
+          "fpr": 0.0067,
+          "normalized_cost": 0.005,
+          "hypergeom_left_tail_p": 1.0
+        },
+        "50_to_1": {
+          "tau": 0.0196,
+          "tp": 50,
+          "fp": 8,
+          "fn": 0,
+          "tn": 142,
+          "recall": 1.0,
+          "fpr": 0.0533,
+          "normalized_cost": 0.04,
+          "hypergeom_left_tail_p": 1.0
+        }
+      }
+    }
+  }
+}

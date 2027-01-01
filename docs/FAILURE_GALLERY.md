@@ -31,3 +31,13 @@
   - **Arm A (deterministic gateway)** `0.8000` (`p50=0.306ms`) vs **Arm B (gray-zone + live Skeptic)** `0.7900` (`p95=1,532.599ms`, McNemar `b=1, c=0, p=1.0`, `held_fraud=0`).
   - **Raw LLM Skeptic cost-ratio comparison**: `TP=0, FP=33, FN=4, TN=13` (`Recall=0.0%, FPR=71.74%`), normalized cost `10:1=1.46 / 20:1=2.26 / 50:1=4.66` — **strictly worse than BOTH** `always_hold` (`0.92 / 0.92 / 0.92`) and `always_approve` (`0.80 / 1.60 / 4.00`).
 - **Decision**: Cut LLMs from numeric accept/reject/relaxation voting on pure tabular BAF features. Keep the decision hot path strictly `0-LLM` (calibrated GBDT + Mondrian CP + Bayes cost-ratio thresholds) and reserve LLMs strictly for unstructured evidence synthesis and analyst-facing explanations.
+
+## 6. Pure Label-Shift Estimators Collapse Under BAF Covariate Drift (`MLLS / BBSE -> 1e-6`)
+- **Symptom**: Running Saerens `MLLS EM` and Lipton `BBSE` to correct naive CBPE's `-46.67%` `M7` fraud-prior underestimation (`0.007864` vs `0.014746`) caused both estimators to collapse to `1e-6` (`-99.99%`).
+- **Root Cause**: `M7` violates pure label shift `P_t(x|y)=P_s(x|y)` (`domain_auroc(M5 vs M7) = 0.9815`). After Platt calibration on `M4` (`p_mean/y_mean = 0.998`), mean predicted probability plunged to `0.533 × y_mean` on `M7`, pushing target positive rate `mu_t=0.0196` below source `fpr_s=0.0281` and collapsing both EM and BBSE.
+- **Fix & Decision**: Switched drift-overlay protection to clipped density-ratio **`WeightedMondrianCP`** (`ESS=0.2325 >= 0.20`), which recovered `M7` minority (`Y=1`) coverage from `87.40%` → **`89.99%`** ([ADR-005](adr/ADR-005-label-shift-vs-covariate-cp-and-ecoa-lda.md)).
+
+## 7. Synthetic-Template Leakage Diagnostic in 2×2 Multimodal Benchmark (`Arm 3 TF-IDF = 1.0`)
+- **Symptom**: On the `n=200` (`50` fraud / `150` good) 2×2 benchmark, `Arm 2` (zero-shot bounded `log_odds_delta` Live-LLM) cleanly lifted `ROC-AUC` from `0.7303 → 0.8475` (`PR-AUC 0.4791 → 0.7089`) while `Arm 1` (tabular-only Live-LLM) degraded to `0.7109`. However, `Arm 3` (supervised 5-fold `TF-IDF + LR`) achieved **`ROC=1.0, PR=1.0`**.
+- **Root Cause**: Controlled semi-synthetic appeal/KYC templates share distinct surface vocabulary per class, letting supervised n-grams memorize them trivially.
+- **Takeaway**: Always run a cheap non-LLM text baseline alongside multimodal LLM evals; never claim superiority over classical NLP until tested on real, de-identified appeal corpora. Also note `TriageEvidenceVerdict` caught and fail-closed `2/200` (`1%`) malformed LLM outputs in `Arm 2`.

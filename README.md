@@ -45,7 +45,18 @@ flowchart LR
 | 离线-在线 Parity（1,000 条 `M7`） | 最大概率差 **`4.99e-11`** / 评分差 **`5.00e-9`** / `P95=19.65 ms` | 幂等 `200`/`409` 与 CLI 回放 `0` 不一致 |
 | `M4–M5` 成本比网格 | `10:1` (`R=39.6%, FPR=2.37%`) · `20:1` (`R=50.5%, FPR=4.06%`) · `50:1` (`R=77.1%, FPR=14.21%`) | `NP FPR≤5%`: `R=53.37%, FPR=4.86%` |
 | 双臂 A/B（`--llm-mode mock`, `n=100`） | `armA=0.80` vs `armB=0.80`, Wilson CI `[0.7112, 0.8666]`, McNemar `p=1.0`, `vetoes=6`, `held_fraud=0` | 确定性护栏基线 |
-| **双臂 A/B（`LIVE`, `wb/deepseek-v4.1-flash`, `45` 调用）** | `armA=0.80` (`p50=0.31ms`) vs `armB=0.79` (`p95=1,532.60ms`), McNemar `b=1,c=0,p=1.0`, `raw_skeptic TP=0,FP=33,FN=4,TN=13` | 实证证伪纯表格 LLM 否决收益（全面逊于全拦/全放行），故决策层坚持 0-LLM |
+| **双臂 A/B（`LIVE`, `wb/deepseek-v4.1-flash`, `45` 调用）** | `armA=0.80` (`p50=0.31ms`) vs `armB=0.79` (`p95=1,532.60ms`), McNemar `b=1,c=0,p=1.0`, `raw_skeptic TP=0,FP=33,FN=4,TN=13`（超几何 **`p=0.0103`**） | 实证证伪纯表格 LLM 否决收益（显著差于随机猜），决策层坚持 0-LLM |
+
+## v6.0 独立审核升级实测（`2027-01-01` · `ruff 0/0` · `55 passed`）
+
+| 升级项 | 核心实测结果 | 诚实边界与决策 |
+| --- | --- | --- |
+| **漂移感知共形预测** (`v23_adaptive_cp_m7.json`) | `WeightedMondrianCP` (`clip=[0.2,5.0]`, `ESS=0.2325 >= 0.20`) 少数类覆盖 **`87.40% → 89.99%`**（`EMPTY=0%`）；阻尼 `Delayed-ACI` `87.89%` | 灰区率 `22.50% → 28.03%`；仅用于漂移监控叠加层 |
+| **标签偏移修正 CBPE 证伪** (`v23_mlls_cbpe_audit.json`) | Saerens `MLLS EM` 与 Lipton `BBSE` 双双塌向 `1e-6`（`-99.99%`） | 因 `M7` 强协变量漂移（`Domain AUROC=0.9815`，`p_mean/y_mean` 从 `0.998` 跌至 `0.533`）破坏纯标签偏移假设（[ADR-005](docs/adr/ADR-005-label-shift-vs-covariate-cp-and-ecoa-lda.md)） |
+| **Fairness-Risk Pareto & ECOA LDA** (`v23_fairness_pareto_m7.json`) | Hardt EO 理论前沿压至 `FPR_Ratio=1.1691` 仅损失 `-0.70 pp` 召回（`698→688`）；单阈值 LDA 裁剪前 2/4 个年龄代理损失 `-0.57~-0.95 pp` ROC 且 `FPR_Ratio` 仍 `2.36–2.46` | 严禁生产按 `age>=50` 分群设阈值（违 US ECOA / Reg B）；靠低摩擦 `step_up_cap` 缓解 |
+| **因果摩擦 DR-OPE** (`v23_dr_ope_semisynthetic.json`) | 20 次 MC（分析员 `TPR=0.82/FPR=0.06`）：`DR-OPE` 平均绝对偏差 `0.00724`（**`0.924% < 1%`**）优于 `IPS 0.01312` | 显式标注 `semi_synthetic_logged_propensity`，不宣称真实 BAF 因果 uplift |
+| **2×2 信息不对称多模态基准** (`v23_multimodal_2x2_m7.json`, `n=200: 50/150`, `400` 实时调用) | `Arm 0` 纯表格 `ROC=0.7303 / PR=0.4791 / cost@20:1=2.775`；`Arm 1` 纯表格+LLM `ROC=0.7109 (-0.0194)`；`Arm 2` 多模态+有界 `log_odds_delta∈[-1.5,1.5]` LLM **`ROC=0.8475 (+0.1172) / PR=0.7089 (+0.2298) / cost@20:1=2.360 (-15.0%)`**（`2/200` schema 拦截回落 `delta=0`）；`Arm 3` 监督 `TF-IDF+LR` `ROC=1.0` | **诚实警示**：文本系受控半合成（SHA-256 冻结），`Arm 3` 拿 `1.0` 暴露模板词表可分性；仅证零样本多模态显著胜纯表格负对照，真实收益须靠脱敏真实申诉语料复验 |
+| **工程防呆** | `ci-pg16-concurrency.yml`（8 并发 `FOR UPDATE SKIP LOCKED` 40 任务零重复认领）、轻量 OTel `gen_ai.*` JSONL 脱敏追踪、全仓 `ruff check src tests` 0 错误 | PG16 用例本地无 DSN 时优雅 skip |
 
 ## 可视化报告（Okabe-Ito 色盲安全 · 拆轴重绘）
 

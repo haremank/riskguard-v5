@@ -1,0 +1,222 @@
+{
+  "generated_at": "2027-01-01T10:13:59.400201+00:00",
+  "compliance_boundary": "ECOA / Regulation B (12 CFR 1002): Group-specific age>=50 thresholds are evaluated STRICTLY as a theoretical Hardt Equalized Odds Pareto diagnostic bound (NOT deployable in production). Production remediation uses single-threshold LDA proxy-pruning/reweighting + low-friction step_up_cap.",
+  "unified_baseline_m7": {
+    "tau_calibrated_on_m4_m5": 0.04612679,
+    "roc_auc_m7": 0.889724,
+    "pr_auc_m7": 0.202007,
+    "overall_fpr": 0.034083,
+    "overall_recall": 0.488796,
+    "fraud_caught_m7": 698,
+    "fpr_ratio_m7": 2.5465,
+    "fpr_50plus_m7": 0.072414,
+    "fpr_under50_m7": 0.028437
+  },
+  "hardt_pareto_diagnostic_bound_only": [
+    {
+      "bound_m4_m5": {
+        "target_fpr_ratio": 2.0,
+        "tau_50plus_diagnostic_only": 0.05450603,
+        "tau_under50_diagnostic_only": 0.04320878,
+        "cal_fpr_50plus": 0.08489,
+        "cal_fpr_under50": 0.042445
+      },
+      "blind_eval_m7": {
+        "target_fpr_ratio": 2.0,
+        "actual_fpr_ratio": 1.9132,
+        "fpr_50plus": 0.059352,
+        "fpr_under50": 0.031022,
+        "overall_fpr": 0.034659,
+        "overall_recall": 0.484594,
+        "flag_rate": 0.041294,
+        "recall_delta_vs_unified_pp": -0.42,
+        "fraud_caught_m7": 692
+      }
+    },
+    {
+      "bound_m4_m5": {
+        "target_fpr_ratio": 1.5,
+        "tau_50plus_diagnostic_only": 0.06475915,
+        "tau_under50_diagnostic_only": 0.04056382,
+        "cal_fpr_50plus": 0.068871,
+        "cal_fpr_under50": 0.045914
+      },
+      "blind_eval_m7": {
+        "target_fpr_ratio": 1.5,
+        "actual_fpr_ratio": 1.4544,
+        "fpr_50plus": 0.048739,
+        "fpr_under50": 0.033511,
+        "overall_fpr": 0.035466,
+        "overall_recall": 0.484594,
+        "flag_rate": 0.042089,
+        "recall_delta_vs_unified_pp": -0.42,
+        "fraud_caught_m7": 692
+      }
+    },
+    {
+      "bound_m4_m5": {
+        "target_fpr_ratio": 1.25,
+        "tau_50plus_diagnostic_only": 0.07226377,
+        "tau_under50_diagnostic_only": 0.03909574,
+        "cal_fpr_50plus": 0.059837,
+        "cal_fpr_under50": 0.04787
+      },
+      "blind_eval_m7": {
+        "target_fpr_ratio": 1.25,
+        "actual_fpr_ratio": 1.1691,
+        "fpr_50plus": 0.041146,
+        "fpr_under50": 0.035195,
+        "overall_fpr": 0.035959,
+        "overall_recall": 0.481793,
+        "flag_rate": 0.042533,
+        "recall_delta_vs_unified_pp": -0.7,
+        "fraud_caught_m7": 688
+      }
+    },
+    {
+      "bound_m4_m5": {
+        "target_fpr_ratio": 1.0,
+        "tau_50plus_diagnostic_only": 0.0820111,
+        "tau_under50_diagnostic_only": 0.03762593,
+        "cal_fpr_50plus": 0.05,
+        "cal_fpr_under50": 0.05
+      },
+      "blind_eval_m7": {
+        "target_fpr_ratio": 1.0,
+        "actual_fpr_ratio": 0.9494,
+        "fpr_50plus": 0.035105,
+        "fpr_under50": 0.036974,
+        "overall_fpr": 0.036734,
+        "overall_recall": 0.469888,
+        "flag_rate": 0.043121,
+        "recall_delta_vs_unified_pp": -1.89,
+        "fraud_caught_m7": 671
+      }
+    }
+  ],
+  "top_age_proxy_features_m0_m3": [
+    {
+      "feature": "date_of_birth_distinct_emails_4w",
+      "abs_corr_age50": 0.3993,
+      "signed_corr": -0.3993
+    },
+    {
+      "feature": "phone_home_valid",
+      "abs_corr_age50": 0.1869,
+      "signed_corr": 0.1869
+    },
+    {
+      "feature": "current_address_months_count",
+      "abs_corr_age50": 0.1856,
+      "signed_corr": 0.1856
+    },
+    {
+      "feature": "phone_mobile_valid",
+      "abs_corr_age50": 0.1416,
+      "signed_corr": -0.1416
+    },
+    {
+      "feature": "prev_address_months_count__is_missing",
+      "abs_corr_age50": 0.1356,
+      "signed_corr": 0.1356
+    },
+    {
+      "feature": "credit_risk_score",
+      "abs_corr_age50": 0.1282,
+      "signed_corr": 0.1282
+    },
+    {
+      "feature": "proposed_credit_limit",
+      "abs_corr_age50": 0.1102,
+      "signed_corr": 0.1102
+    },
+    {
+      "feature": "prev_address_months_count",
+      "abs_corr_age50": 0.0758,
+      "signed_corr": 0.0758
+    },
+    {
+      "feature": "has_other_cards",
+      "abs_corr_age50": 0.0544,
+      "signed_corr": 0.0544
+    },
+    {
+      "feature": "intended_balcon_amount",
+      "abs_corr_age50": 0.0513,
+      "signed_corr": 0.0513
+    }
+  ],
+  "lda_unified_threshold_search_m7": [
+    {
+      "variant": "baseline_no_age",
+      "dropped_proxies": [],
+      "good_50plus_sample_weight": 1.0,
+      "roc_auc_m7": 0.892619,
+      "roc_auc_delta_vs_prod": 0.002895,
+      "pr_auc_m7": 0.207842,
+      "pr_auc_delta_vs_prod": 0.005835,
+      "recall_at_5pct_fpr_m7": 0.569328,
+      "fpr_ratio_m7": 2.5054,
+      "fpr_50plus_m7": 0.086701,
+      "fpr_under50_m7": 0.034605,
+      "passed_4_5_band": false,
+      "deployable_unified_threshold": true
+    },
+    {
+      "variant": "prune_top2_proxies",
+      "dropped_proxies": [
+        "date_of_birth_distinct_emails_4w",
+        "phone_home_valid"
+      ],
+      "good_50plus_sample_weight": 1.0,
+      "roc_auc_m7": 0.884035,
+      "roc_auc_delta_vs_prod": -0.005689,
+      "pr_auc_m7": 0.179169,
+      "pr_auc_delta_vs_prod": -0.022838,
+      "recall_at_5pct_fpr_m7": 0.540616,
+      "fpr_ratio_m7": 2.361,
+      "fpr_50plus_m7": 0.07821,
+      "fpr_under50_m7": 0.033127,
+      "passed_4_5_band": false,
+      "deployable_unified_threshold": true
+    },
+    {
+      "variant": "prune_top4_proxies",
+      "dropped_proxies": [
+        "date_of_birth_distinct_emails_4w",
+        "phone_home_valid",
+        "current_address_months_count",
+        "phone_mobile_valid"
+      ],
+      "good_50plus_sample_weight": 1.0,
+      "roc_auc_m7": 0.880238,
+      "roc_auc_delta_vs_prod": -0.009486,
+      "pr_auc_m7": 0.17489,
+      "pr_auc_delta_vs_prod": -0.027116,
+      "recall_at_5pct_fpr_m7": 0.514706,
+      "fpr_ratio_m7": 2.4627,
+      "fpr_50plus_m7": 0.078945,
+      "fpr_under50_m7": 0.032056,
+      "passed_4_5_band": false,
+      "deployable_unified_threshold": true
+    },
+    {
+      "variant": "prune_top2_plus_reweight_old_good_0.6",
+      "dropped_proxies": [
+        "date_of_birth_distinct_emails_4w",
+        "phone_home_valid"
+      ],
+      "good_50plus_sample_weight": 0.6,
+      "roc_auc_m7": 0.884966,
+      "roc_auc_delta_vs_prod": -0.004758,
+      "pr_auc_m7": 0.180807,
+      "pr_auc_delta_vs_prod": -0.021199,
+      "recall_at_5pct_fpr_m7": 0.52521,
+      "fpr_ratio_m7": 2.5386,
+      "fpr_50plus_m7": 0.079517,
+      "fpr_under50_m7": 0.031323,
+      "passed_4_5_band": false,
+      "deployable_unified_threshold": true
+    }
+  ]
+}

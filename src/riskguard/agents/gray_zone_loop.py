@@ -276,7 +276,7 @@ def run_one_way_skeptic(
         try:
             raw = skeptic_llm(sanitized_payload)
             if not isinstance(raw, dict) or not isinstance(raw.get("veto_relaxation"), bool):
-                raise ValueError("INVALID_SKEPTIC_SCHEMA")
+                raise TypeError("INVALID_SKEPTIC_SCHEMA")
             code = str(raw.get("reason_code") or "SKEPTIC_FAIL_CLOSED")
             if code not in _ALLOWED_SKEPTIC_CODES:
                 raise ValueError("INVALID_SKEPTIC_REASON_CODE")
@@ -293,7 +293,7 @@ def run_one_way_skeptic(
                 "final_action": final_act,
                 "source": "skeptic_llm",
             }
-        except Exception:
+        except (TypeError, ValueError, KeyError, RuntimeError, TimeoutError, OSError):
             return {
                 "veto_relaxation": True,
                 "reason_code": "SKEPTIC_FAIL_CLOSED",

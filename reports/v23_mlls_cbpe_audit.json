@@ -1,0 +1,197 @@
+{
+  "generated_at": "2027-01-01T10:15:27.862819+00:00",
+  "audit_type": "post_blind_readonly_diagnostic",
+  "does_not_overwrite_m7_blind_lock": true,
+  "diagnosis": "BAF M7 exhibits severe covariate drift (domain_auroc=0.9815) that shifts mean(p_chall) from 0.011354 (M4 Platt anchor, ratio=0.998) down to 0.007864 (M7, ratio=0.533). Because pure label shift P_t(x|y)=P_s(x|y) is violated, Saerens MLLS EM collapses toward eps; this is reported honestly as a negative result showing label-shift estimators require stable P(x|y).",
+  "anchor_m0_m3": {
+    "mlls_estimation": {
+      "source_prior": 0.00965,
+      "mlls_target_prior": 1e-06,
+      "naive_target_prior": 0.007864,
+      "iterations": 76,
+      "converged": true,
+      "odds_ratio_gamma": 0.0001
+    },
+    "naive_cbpe": {
+      "estimated": {
+        "tp": 282.3,
+        "fp": 1867.7,
+        "fn": 479.3,
+        "tn": 94213.7,
+        "precision": 0.131301,
+        "recall": 0.370665,
+        "fnr": 0.629335,
+        "fpr": 0.019439,
+        "estimated_prior": 0.007864
+      },
+      "actual": {
+        "tp": 466,
+        "fp": 1684,
+        "fn": 962,
+        "tn": 93731,
+        "precision": 0.216744,
+        "recall": 0.326331,
+        "fnr": 0.673669,
+        "fpr": 0.017649,
+        "actual_prior": 0.014746
+      },
+      "abs_error": {
+        "precision": 0.085444,
+        "recall": 0.044335,
+        "fnr": 0.044335,
+        "fpr": 0.00179
+      },
+      "label_shift": {
+        "ref_prior": 0.00965,
+        "target_prior": 0.014746,
+        "prior_ratio": 1.528,
+        "prior_odds_ratio_gamma": 1.5359
+      }
+    },
+    "mlls_adjusted_cbpe": {
+      "estimated": {
+        "tp": 0.04,
+        "fp": 2149.96,
+        "fn": 0.05,
+        "tn": 94692.95,
+        "precision": 1.7e-05,
+        "recall": 0.413574,
+        "fnr": 0.586426,
+        "fpr": 0.022201,
+        "estimated_prior": 1e-06
+      },
+      "actual": {
+        "tp": 466,
+        "fp": 1684,
+        "fn": 962,
+        "tn": 93731,
+        "precision": 0.216744,
+        "recall": 0.326331,
+        "fnr": 0.673669,
+        "fpr": 0.017649,
+        "actual_prior": 0.014746
+      },
+      "abs_error": {
+        "precision": 0.216728,
+        "recall": 0.087243,
+        "fnr": 0.087243,
+        "fpr": 0.004551
+      },
+      "label_shift": {
+        "ref_prior": 0.00965,
+        "target_prior": 0.014746,
+        "prior_ratio": 1.528,
+        "prior_odds_ratio_gamma": 1.5359
+      }
+    },
+    "prior_error_comparison": {
+      "actual_prior": 0.014746,
+      "naive_rel_error_pct": -46.67,
+      "mlls_rel_error_pct": -99.99,
+      "naive_precision_abs_err_pp": 8.54,
+      "mlls_precision_abs_err_pp": 21.67,
+      "bias_reduction_note": "MLLS improves prior/precision accuracy only to the extent the shift is pure label shift P_t(x|y)=P_s(x|y); covariate drift in BAF M7 may leave residual error."
+    }
+  },
+  "anchor_m4": {
+    "mlls_estimation": {
+      "source_prior": 0.011371,
+      "mlls_target_prior": 1e-06,
+      "naive_target_prior": 0.007864,
+      "iterations": 34,
+      "converged": true,
+      "odds_ratio_gamma": 0.0001
+    },
+    "naive_cbpe": {
+      "estimated": {
+        "tp": 282.3,
+        "fp": 1867.7,
+        "fn": 479.3,
+        "tn": 94213.7,
+        "precision": 0.131301,
+        "recall": 0.370665,
+        "fnr": 0.629335,
+        "fpr": 0.019439,
+        "estimated_prior": 0.007864
+      },
+      "actual": {
+        "tp": 466,
+        "fp": 1684,
+        "fn": 962,
+        "tn": 93731,
+        "precision": 0.216744,
+        "recall": 0.326331,
+        "fnr": 0.673669,
+        "fpr": 0.017649,
+        "actual_prior": 0.014746
+      },
+      "abs_error": {
+        "precision": 0.085444,
+        "recall": 0.044335,
+        "fnr": 0.044335,
+        "fpr": 0.00179
+      },
+      "label_shift": {
+        "ref_prior": 0.011371,
+        "target_prior": 0.014746,
+        "prior_ratio": 1.2967,
+        "prior_odds_ratio_gamma": 1.3012
+      }
+    },
+    "mlls_adjusted_cbpe": {
+      "estimated": {
+        "tp": 0.03,
+        "fp": 2149.97,
+        "fn": 0.04,
+        "tn": 94692.96,
+        "precision": 1.4e-05,
+        "recall": 0.413575,
+        "fnr": 0.586425,
+        "fpr": 0.022201,
+        "estimated_prior": 1e-06
+      },
+      "actual": {
+        "tp": 466,
+        "fp": 1684,
+        "fn": 962,
+        "tn": 93731,
+        "precision": 0.216744,
+        "recall": 0.326331,
+        "fnr": 0.673669,
+        "fpr": 0.017649,
+        "actual_prior": 0.014746
+      },
+      "abs_error": {
+        "precision": 0.21673,
+        "recall": 0.087244,
+        "fnr": 0.087244,
+        "fpr": 0.004551
+      },
+      "label_shift": {
+        "ref_prior": 0.011371,
+        "target_prior": 0.014746,
+        "prior_ratio": 1.2967,
+        "prior_odds_ratio_gamma": 1.3012
+      }
+    },
+    "prior_error_comparison": {
+      "actual_prior": 0.014746,
+      "naive_rel_error_pct": -46.67,
+      "mlls_rel_error_pct": -99.99,
+      "naive_precision_abs_err_pp": 8.54,
+      "mlls_precision_abs_err_pp": 21.67,
+      "bias_reduction_note": "MLLS improves prior/precision accuracy only to the extent the shift is pure label shift P_t(x|y)=P_s(x|y); covariate drift in BAF M7 may leave residual error."
+    }
+  },
+  "bbse_m4_at_tau_rev": {
+    "threshold": 0.08074047,
+    "valid": true,
+    "estimated_prior_raw": -0.021294,
+    "estimated_prior": 1e-06,
+    "tpr_s": 0.4242,
+    "fpr_s": 0.0281,
+    "mu_t": 0.0196,
+    "actual_prior_m7": 0.014746,
+    "rel_error_pct": -99.99
+  }
+}

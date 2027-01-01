@@ -23,7 +23,7 @@ def _validate_field_name(col: str) -> str:
 
 def _validate_finite_number(val: Any, key: str) -> float:
     if isinstance(val, bool) or not isinstance(val, (int, float)):
-        raise ValueError(f"NON_NUMERIC_RULE_VALUE: key={key!r} val={val!r}")
+        raise TypeError(f"NON_NUMERIC_RULE_VALUE: key={key!r} val={val!r}")
     f = float(val)
     if not math.isfinite(f):
         raise ValueError(f"NON_FINITE_RULE_VALUE: key={key!r} val={val!r}")
