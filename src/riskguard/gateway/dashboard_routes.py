@@ -215,7 +215,9 @@ def create_dashboard_router() -> APIRouter:
         cf = _read_json_cached(rep / "label_lag_counterfactual.json")
         mc = _read_json_cached(rep / "model_card.json")
         policy_v2 = _read_json_cached(rep / "policy_v2_m6_audit.json")
-        ab_bench = _read_json_cached(rep / "v22_m7_ab_benchmark.json")
+        ab_live = _read_json_cached(rep / "v22_m7_ab_benchmark_live.json")
+        ab_mock = _read_json_cached(rep / "v22_m7_ab_benchmark.json")
+        ab_bench = ab_live or ab_mock
         stab_ablation = _read_json_cached(rep / "kaggle_stability_ablation_m6.json")
         baf_var1 = _read_json_cached(rep / "baf_variant1_stress_m6.json")
         ieee_rep = _read_json_cached(rep / "ieee_cis_stage2_report.json")
@@ -228,6 +230,7 @@ def create_dashboard_router() -> APIRouter:
             "offline_baselines": _build_offline_baselines(m7, active_harness),
             "m7": m7,
             "ab_benchmark": ab_bench,
+            "ab_benchmark_comparison": {"live": ab_live, "mock": ab_mock},
             "harness": active_harness,
             "harness_comparison": {"v1": h_v1, "v2": h_v2},
             "counterfactual": cf,

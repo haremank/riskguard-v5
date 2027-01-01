@@ -202,14 +202,23 @@ function renderParetoPanel(summary, ratioKey) {
   clear(note);
   if (ab) {
     const modeTag = String(ab.llm_mode || 'mock').toUpperCase();
+    const isMock = modeTag.includes('MOCK');
     const fr = m7?.fraud_rate_m7 ? (m7.fraud_rate_m7 * 100).toFixed(2) : '1.47';
     const alwaysPass = m7?.fraud_rate_m7 ? ((1 - m7.fraud_rate_m7) * 100).toFixed(2) : '98.53';
     note.appendChild(el('strong', { text: `诚实基准声明（LLM_MODE=${modeTag}）：` }));
-    note.appendChild(document.createTextNode(
-      `当前 A/B 报告在 ${ab.llm_mode} 确定性策略下运行（armA=${ab.arm_a_linear_gateway?.accuracy} vs armB=${ab.arm_b_gray_zone_loop?.accuracy}, McNemar p=${ab.mcnemar_exact?.exact_p_value}, fraud_cases_held_by_veto=${ab.arm_b_gray_zone_loop?.fraud_cases_held_by_veto}）；`
-      + `因欺诈率仅 ${fr}%（全放行 baseline 亦有 ${alwaysPass}%），ipw_weighted_accuracy=${ab.arm_a_linear_gateway?.ipw_weighted_accuracy} 属不平衡虚荣指标，请改以 10:1/20:1/50:1 成本比、Recall@FPR≤5% 与延迟评估；`
-      + `Skeptic 当前定位收敛为「防违规放宽护栏 + 冲突证据归因」。`
-    ));
+    let msg = `当前 A/B 报告在 ${ab.llm_mode} 下运行（armA=${ab.arm_a_linear_gateway?.accuracy} vs armB=${ab.arm_b_gray_zone_loop?.accuracy}, McNemar p=${ab.mcnemar_exact?.exact_p_value}, fraud_cases_held_by_veto=${ab.arm_b_gray_zone_loop?.fraud_cases_held_by_veto}）；`
+      + `因欺诈率仅 ${fr}%（全放行 baseline 亦有 ${alwaysPass}%），ipw_weighted_accuracy=${ab.arm_a_linear_gateway?.ipw_weighted_accuracy} 属不平衡虚荣指标，请改以 10:1/20:1/50:1 成本比、Recall@FPR≤5% 与延迟评估；`;
+    if (!isMock && ab.live_llm_diagnostics?.borderline_relaxation_audit) {
+      const ba = ab.live_llm_diagnostics.borderline_relaxation_audit;
+      const rs = ba.raw_llm_skeptic;
+      const ah = ba.always_hold_baseline;
+      msg += ` 边界放宽实测（${ab.live_llm_diagnostics.llm_calls} 次 Live 调用，${ab.live_llm_diagnostics.total_tokens} tokens，p50=${ab.live_llm_diagnostics.latency_p50_ms}ms）：`
+        + `原始 LLM 否决 R=${(rs.recall * 100).toFixed(1)}% / FPR=${(rs.fpr * 100).toFixed(1)}% / 20:1成本=${rs.normalized_cost_20_to_1}`
+        + `（对比全拦 baseline 20:1成本=${ah.normalized_cost_20_to_1}）。`;
+    } else {
+      msg += ' Skeptic 当前定位收敛为「防违规放宽护栏 + 冲突证据归因」。';
+    }
+    note.appendChild(document.createTextNode(msg));
   } else {
     note.textContent = '未检测到 reports/v22_m7_ab_benchmark.json，请先运行 python -m riskguard.governance.ab_eval_m7。';
   }

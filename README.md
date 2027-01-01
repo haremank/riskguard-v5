@@ -4,7 +4,11 @@
 
 > **诚实边界声明（必读）**：
 > - 一期唯一真实数据基准：**Feedzai Bank Account Fraud (BAF) `Base.parquet`**（NeurIPS 2022，100 万行 × 32 列，离散 `month 0–7`，总欺诈率 `1.10%`，`M7` 欺诈率 `1.4746%`）。公开导出仓不包含原始数据集、`.db`、`.parquet` 或任何凭据/密钥。
-> - **A/B 基准诚实披露**：`reports/v22_m7_ab_benchmark.json` 当前在确定性 `llm_mode="mock"` 下运行（`armA=0.80` vs `armB=0.80`，精确 McNemar `p=1.0`，`relaxation_vetoes_triggered=6`，**`fraud_cases_held_by_veto=0`**，p50 延迟 `0.289ms → 9.877ms`）。因 `M7` 欺诈率仅 `1.47%`（全放行 baseline 亦有 `98.53%`），`ipw_weighted_accuracy=0.9959` 属不平衡虚荣指标，请以 **`10:1 / 20:1 / 50:1` 成本比、PR-AUC、Recall@FPR≤5% 与延迟** 评估。当前 `Skeptic` 严格收敛定位为 **「防违规放宽护栏 + 冲突证据归因助手」**。
+> - **双臂 A/B 实测披露（Mock + Live 双基线诚实对比）**：
+  - `reports/v22_m7_ab_benchmark.json`（`--llm-mode mock`, `n=100`）：`armA=0.80` vs `armB=0.80`，精确 McNemar `p=1.0`，`vetoes=6`，`held_fraud=0`，`p50: 0.289ms → 9.877ms`。
+  - **`reports/v22_m7_ab_benchmark_live.json`（`live_openai_compatible:wb/deepseek-v4.1-flash`, `45` 次真实调用, `0` 报错, `15,242` tokens, `p50=1,054.91ms / p95=1,858.98ms`）**：`armA=0.80` (`[0.7112, 0.8666]`, `p50=0.306ms`) vs `armB=0.79` (`[0.7002, 0.8583]`, `p95=1,532.60ms`, `vetoes=35`, **`held_fraud=0`**, McNemar `b=1, c=0, p=1.0`)。在 50 条边界放宽提案（`4` 欺诈 / `46` 好客）上，原始 LLM Skeptic 取得 **`TP=0, FP=33, FN=4, TN=13`（`Recall=0.0%, FPR=71.7%`）**，在 `10:1 / 20:1 / 50:1` 成本比下归一化成本（`1.46 / 2.26 / 4.66`）**全面差于** `always_hold`（`0.92 / 0.92 / 0.92`）与 `always_approve`（`0.80 / 1.60 / 4.00`）。
+  - **关键工程裁决**：**纯表格数值特征上果断砍掉 LLM 参与放宽/拒件裁决**——仅保留确定性数学层（LightGBM+Platt + Mondrian CP + 贝叶斯成本比阈值）做决策，LLM 严格限定于非结构化证据解读与人工研判说明生成。
+  - 因 `M7` 欺诈率仅 `1.47%`（全放行 baseline 亦有 `98.53%`），`ipw_weighted_accuracy=0.9959` 属不平衡虚荣指标，请以 **`10:1 / 20:1 / 50:1` 成本比、PR-AUC、Recall@FPR≤5% 与延迟** 评估。
 > - 本项目**不包含**交易级反洗钱拆分流水、夜间异常转账、关联图挖掘、贷后账龄迁徙率或虚构利率利润 ROI；治理框架参考 **SR 26-2（2026-04-17 修订自 SR 11-7）** 与 **NIST AI RMF 1.0**。
 
 ## 系统架构（5 层）
@@ -40,7 +44,8 @@ flowchart LR
 | 漂移监控（独立量纲） | `Score PSI=0.0543`（绿区 `<0.10`） / `Domain AUROC=0.9818`（红区 `>0.65`） | 禁在无标签 `M7` 报 ECE 门禁；双轨拆图避免混轴误导 |
 | 离线-在线 Parity（1,000 条 `M7`） | 最大概率差 **`4.99e-11`** / 评分差 **`5.00e-9`** / `P95=19.65 ms` | 幂等 `200`/`409` 与 CLI 回放 `0` 不一致 |
 | `M4–M5` 成本比网格 | `10:1` (`R=39.6%, FPR=2.37%`) · `20:1` (`R=50.5%, FPR=4.06%`) · `50:1` (`R=77.1%, FPR=14.21%`) | `NP FPR≤5%`: `R=53.37%, FPR=4.86%` |
-| 双臂 A/B（`--llm-mode mock`, `n=100`） | `armA=0.80` vs `armB=0.80`, Wilson CI `[0.7112, 0.8666]`, McNemar `p=1.0`, `vetoes=6`, `held_fraud=0` | `mock` 基准不夸大 Recall 增益；仅作护栏与延时权衡基线 |
+| 双臂 A/B（`--llm-mode mock`, `n=100`） | `armA=0.80` vs `armB=0.80`, Wilson CI `[0.7112, 0.8666]`, McNemar `p=1.0`, `vetoes=6`, `held_fraud=0` | 确定性护栏基线 |
+| **双臂 A/B（`LIVE`, `wb/deepseek-v4.1-flash`, `45` 调用）** | `armA=0.80` (`p50=0.31ms`) vs `armB=0.79` (`p95=1,532.60ms`), McNemar `b=1,c=0,p=1.0`, `raw_skeptic TP=0,FP=33,FN=4,TN=13` | 实证证伪纯表格 LLM 否决收益（全面逊于全拦/全放行），故决策层坚持 0-LLM |
 
 ## 可视化报告（Okabe-Ito 色盲安全 · 拆轴重绘）
 
@@ -78,10 +83,3 @@ uvicorn riskguard.gateway.api:app --host 127.0.0.1 --port 8000
 - [ADR-004](docs/adr/ADR-004-ui-svg-vs-echarts-and-no-dbos.md) — 纯语义 SVG 拒绝 ECharts/React，以及拒绝嵌入式 DBOS
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/FAILURE_GALLERY.md](docs/FAILURE_GALLERY.md) · [docs/METRICS_SPEC.md](docs/METRICS_SPEC.md) · [docs/RISK_COMMITTEE_MEMO.md](docs/RISK_COMMITTEE_MEMO.md)
 - [scripts/publish_audit.py](scripts/publish_audit.py) · [scripts/check_doc_script_sync.py](scripts/check_doc_script_sync.py)
-
-## 图表预览（真实 M7 / M4–M6 报告生成）
-
-![M7 模型对比与 Platt 校准](docs/assets/fig1_m7_model_comparison.png)
-![Mondrian vs Marginal 共形覆盖](docs/assets/fig2_mondrian_vs_marginal.png)
-![M7 四层漏斗与摩擦矩阵](docs/assets/fig3_m7_funnel_and_friction.png)
-![公平性与独立双轨漂移监控](docs/assets/fig4_fairness_and_drift.png)

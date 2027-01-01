@@ -1,0 +1,158 @@
+{
+  "generated_at": "2027-01-01T09:47:18.276377+00:00",
+  "git_sha": "02c86fe4be85b5ed85d05e73e2e8f0f43b2d5a46",
+  "llm_mode": "live_openai_compatible:wb/deepseek-v4.1-flash",
+  "temporal_isolation": {
+    "train_months": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "tuning_grid_months": [
+      4,
+      5
+    ],
+    "dev_debug_month": 6,
+    "blind_eval_month": 7,
+    "m7_index_sha256": "db4d9a1c61227b1f89ccbea1b4d7a896db255941985c6d77566e98616364f0bf",
+    "frozen_policy_sha256_16": "005a33377c754a4d"
+  },
+  "honest_boundary": "Executed LIVE against an OpenAI-compatible endpoint (model=wb/deepseek-v4.1-flash, temperature=0) ONLY on borderline relaxation proposals (step_up_cap + manual_review); approve/reject remained 0-LLM. Reports BOTH the one-way locked Arm B envelope and raw LLM Skeptic cost-ratio discrimination vs always-hold/always-approve baselines.",
+  "m4_m5_cost_ratio_grid": {
+    "fn_fp_10_to_1": {
+      "threshold": 0.0796,
+      "recall": 0.3964,
+      "fpr": 0.0237,
+      "normalized_cost": 0.09342
+    },
+    "fn_fp_20_to_1": {
+      "threshold": 0.0547,
+      "recall": 0.5047,
+      "fpr": 0.0406,
+      "normalized_cost": 0.15493
+    },
+    "fn_fp_50_to_1": {
+      "threshold": 0.0149,
+      "recall": 0.7709,
+      "fpr": 0.1421,
+      "normalized_cost": 0.27326
+    },
+    "neyman_pearson_fpr_le_5pct": {
+      "threshold": 0.0473,
+      "recall": 0.5337,
+      "fpr": 0.0486
+    }
+  },
+  "m7_population_size": 96843,
+  "m7_population_fraud_rate": 0.014746,
+  "strata_sampling": {
+    "reject": {
+      "pop_n": 500,
+      "sample_n": 25,
+      "ipw_weight": 20.0
+    },
+    "manual_review": {
+      "pop_n": 1650,
+      "sample_n": 25,
+      "ipw_weight": 66.0
+    },
+    "step_up_cap": {
+      "pop_n": 24536,
+      "sample_n": 25,
+      "ipw_weight": 981.44
+    },
+    "approve": {
+      "pop_n": 70157,
+      "sample_n": 25,
+      "ipw_weight": 2806.28
+    }
+  },
+  "arm_a_linear_gateway": {
+    "n": 100,
+    "correct": 80,
+    "accuracy": 0.8,
+    "wilson_95_ci": [
+      0.7112,
+      0.8666
+    ],
+    "ipw_weighted_accuracy": 0.9959,
+    "latency_p50_ms": 0.306,
+    "latency_p95_ms": 0.557
+  },
+  "arm_b_gray_zone_loop": {
+    "n": 100,
+    "correct": 79,
+    "accuracy": 0.79,
+    "wilson_95_ci": [
+      0.7002,
+      0.8583
+    ],
+    "ipw_weighted_accuracy": 0.9952,
+    "latency_p50_ms": 10.459,
+    "latency_p95_ms": 1532.599,
+    "gray_zone_cases_seen": 24,
+    "relaxation_vetoes_triggered": 35,
+    "fraud_cases_held_by_veto": 0
+  },
+  "mcnemar_exact": {
+    "arm_a_only_ok_b": 1,
+    "arm_b_only_ok_c": 0,
+    "n_discordant": 1,
+    "exact_p_value": 1.0
+  },
+  "live_llm_diagnostics": {
+    "model": "wb/deepseek-v4.1-flash",
+    "llm_calls": 45,
+    "llm_errors": 0,
+    "prompt_tokens": 14196,
+    "completion_tokens": 1046,
+    "total_tokens": 15242,
+    "latency_p50_ms": 1054.91,
+    "latency_p95_ms": 1858.98,
+    "borderline_relaxation_audit": {
+      "scope": "step_up_cap + manual_review cases where a relaxation to approve was proposed",
+      "raw_llm_skeptic": {
+        "n": 50,
+        "tp": 0,
+        "fp": 33,
+        "fn": 4,
+        "tn": 13,
+        "precision": 0.0,
+        "recall": 0.0,
+        "fpr": 0.7174,
+        "normalized_cost_10_to_1": 1.46,
+        "normalized_cost_20_to_1": 2.26,
+        "normalized_cost_50_to_1": 4.66
+      },
+      "always_hold_baseline": {
+        "n": 50,
+        "tp": 4,
+        "fp": 46,
+        "fn": 0,
+        "tn": 0,
+        "precision": 0.08,
+        "recall": 1.0,
+        "fpr": 1.0,
+        "normalized_cost_10_to_1": 0.92,
+        "normalized_cost_20_to_1": 0.92,
+        "normalized_cost_50_to_1": 0.92
+      },
+      "always_approve_baseline": {
+        "n": 50,
+        "tp": 0,
+        "fp": 0,
+        "fn": 4,
+        "tn": 46,
+        "precision": 0.0,
+        "recall": 0.0,
+        "fpr": 0.0,
+        "normalized_cost_10_to_1": 0.8,
+        "normalized_cost_20_to_1": 1.6,
+        "normalized_cost_50_to_1": 4.0
+      },
+      "frauds_held_by_raw_llm": 0,
+      "goods_held_by_raw_llm": 33
+    }
+  }
+}

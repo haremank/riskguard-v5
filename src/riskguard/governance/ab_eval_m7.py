@@ -15,12 +15,15 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import pathlib
+import re
 import subprocess
 import time
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import numpy as np
 import polars as pl
 from scipy.stats import binomtest
@@ -135,12 +138,120 @@ def _seed_case_row(conn: Any, decision_id: str, res: dict[str, Any], features: d
         )
 
 
+def _strip_json_fences(raw_text: str) -> str:
+    txt = raw_text.strip()
+    m = re.match(r"^```(?:json)?\s*(.*?)\s*```$", txt, flags=re.DOTALL | re.IGNORECASE)
+    return m.group(1).strip() if m else txt
+
+
+_SKEPTIC_SYSTEM_PROMPT = """You are a stateless, conservative bank account-opening fraud Skeptic Reviewer.
+You receive ONLY structured numeric/enum signals, calibrated fraud probability, Champion PDO score,
+Mondrian conformal set, hard/soft rule hits, cohort statistics, and top SHAP risk factors.
+You must decide whether to VETO a proposed relaxation back to manual_review.
+Return STRICT JSON ONLY with keys:
+- "veto_relaxation": boolean (true = block relaxation / keep safer action; false = no objection to relaxation)
+- "reason_code": one of ["HIGH_CAL_PROB", "HARD_RULE_CONFLICT", "COHORT_RISK_ELEVATED", "CONFORMAL_GRAY_ZONE", "INSUFFICIENT_MITIGATING_SIGNAL", "CLEAR_LOW_RISK"]
+No markdown, no extra text."""
+
+
+def _make_live_skeptic_callable(
+    *,
+    base_url: str,
+    model: str,
+    api_key: str | None = None,
+    timeout_s: float = 45.0,
+) -> tuple[Any, dict[str, Any]]:
+    stats: dict[str, Any] = {
+        "llm_calls": 0,
+        "llm_errors": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "latencies_ms": [],
+        "raw_votes": [],
+    }
+    headers: dict[str, str] = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    endpoint = f"{base_url.rstrip('/')}/chat/completions"
+
+    def _call(sanitized_payload: dict[str, Any]) -> dict[str, Any]:
+        stats["llm_calls"] += 1
+        t0 = time.perf_counter()
+        try:
+            resp = httpx.post(
+                endpoint,
+                headers=headers,
+                json={
+                    "model": model,
+                    "temperature": 0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": _SKEPTIC_SYSTEM_PROMPT},
+                        {"role": "user", "content": json.dumps(sanitized_payload, ensure_ascii=False)},
+                    ],
+                },
+                timeout=timeout_s,
+            )
+            resp.raise_for_status()
+            lat = round((time.perf_counter() - t0) * 1000.0, 2)
+            stats["latencies_ms"].append(lat)
+            body = resp.json()
+            usage = body.get("usage") or {}
+            stats["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+            stats["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+            content = _strip_json_fences(str(body["choices"][0]["message"]["content"] or ""))
+            parsed = json.loads(content)
+            if not isinstance(parsed, dict) or not isinstance(parsed.get("veto_relaxation"), bool):
+                raise ValueError("INVALID_SKEPTIC_JSON")
+            stats["raw_votes"].append({
+                "veto_relaxation": bool(parsed["veto_relaxation"]),
+                "reason_code": str(parsed.get("reason_code") or "UNKNOWN"),
+                "latency_ms": lat,
+                "prob": float(sanitized_payload.get("challenger_prob") or 0.0),
+                "conformal_set": str(sanitized_payload.get("conformal_set") or ""),
+                "original_action": str(sanitized_payload.get("original_action") or ""),
+            })
+            return parsed
+        except (httpx.HTTPError, TimeoutError, OSError, ValueError, KeyError, IndexError):
+            stats["llm_errors"] += 1
+            stats["latencies_ms"].append(round((time.perf_counter() - t0) * 1000.0, 2))
+            raise
+
+    return _call, stats
+
+
+def _compute_cost_table(y_true_list: list[int], veto_list: list[bool]) -> dict[str, Any]:
+    """Evaluate binary veto signal (True=block/flag, False=relax/approve) across 10:1/20:1/50:1 costs."""
+    tp = sum(1 for y, v in zip(y_true_list, veto_list) if y == 1 and v)
+    fp = sum(1 for y, v in zip(y_true_list, veto_list) if y == 0 and v)
+    fn = sum(1 for y, v in zip(y_true_list, veto_list) if y == 1 and not v)
+    tn = sum(1 for y, v in zip(y_true_list, veto_list) if y == 0 and not v)
+    n = max(len(y_true_list), 1)
+    pos = max(tp + fn, 1)
+    neg = max(fp + tn, 1)
+    return {
+        "n": len(y_true_list),
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "tn": tn,
+        "precision": round(tp / max(tp + fp, 1), 4),
+        "recall": round(tp / pos, 4),
+        "fpr": round(fp / neg, 4),
+        "normalized_cost_10_to_1": round((10 * fn + fp) / n, 4),
+        "normalized_cost_20_to_1": round((20 * fn + fp) / n, 4),
+        "normalized_cost_50_to_1": round((50 * fn + fp) / n, 4),
+    }
+
+
 def run_ab_benchmark(
     *,
     llm_mode: str = "mock",
-    n_cases: int = 100,
+    base_url: str | None = None,
+    model: str | None = None,
     out_path: pathlib.Path | None = None,
     work_db: pathlib.Path | None = None,
+    n_cases: int = 100,
 ) -> dict[str, Any]:
     fp = json.loads((REPO_ROOT / "reports" / "frozen_policy_m6.json").read_text(encoding="utf-8"))
     policy_cfg = load_yaml("configs/split_policy.yaml")
@@ -214,8 +325,26 @@ def run_ab_benchmark(
     ipw_a_correct = 0.0
     ipw_b_correct = 0.0
     ipw_total = 0.0
+    # Track raw Live-LLM Skeptic discrimination on proposed relaxations (step_up_cap / manual_review -> approve)
+    live_y: list[int] = []
+    live_veto: list[bool] = []
+    always_veto: list[bool] = []
+    live_fn_saved_vs_approve = 0
+    live_fp_added_vs_approve = 0
 
-    for seq, (row_i, stratum, ipw_w) in enumerate(sampled):
+    skeptic_fn = None
+    llm_stats: dict[str, Any] | None = None
+    eff_model = model or os.environ.get("RISKGUARD_LLM_MODEL", "wb/deepseek-v4.1-flash")
+    eff_mode_label = llm_mode
+    if llm_mode == "live":
+        eff_url = (base_url or os.environ.get("OPENAI_BASE_URL") or "").strip()
+        if not eff_url:
+            raise ValueError("Live mode requires --base-url or OPENAI_BASE_URL")
+        api_key = os.environ.get("OPENAI_API_KEY", "").strip() or None
+        skeptic_fn, llm_stats = _make_live_skeptic_callable(base_url=eff_url, model=eff_model, api_key=api_key)
+        eff_mode_label = f"live_openai_compatible:{eff_model}"
+
+    for seq, (row_i, _stratum, ipw_w) in enumerate(sampled):
         raw_row = raw_dicts[row_i]
         y_true = int(y_m7[row_i])
         did = f"m7ab_{seq:03d}"
@@ -261,19 +390,36 @@ def run_ab_benchmark(
         if act_a == "approve":
             act_b = "approve"
         else:
-            # Simulate relaxation candidate on step_up_cap / gray-zone manual_review cases
-            prop_act = "approve" if (res_a["conformal_set"] == "{0,1}" and act_a == "manual_review") else act_a
+            # Test relaxation candidate strictly on borderline tiers (manual_review / step_up_cap)
+            is_borderline_relax = act_a in ("manual_review", "step_up_cap")
+            prop_act = "approve" if is_borderline_relax else act_a
             if res_a["conformal_set"] == "{0,1}":
                 gray_n += 1
+            # In live mode, call LLM only on borderline relaxation proposals so reject/approve stay deterministic!
+            call_llm_here = skeptic_fn if (skeptic_fn is not None and is_borderline_relax) else None
+            before_votes = len(llm_stats["raw_votes"]) if llm_stats is not None else 0
             out_b = execute_gray_zone_investigation(
                 dbp,
                 decision_id=did,
                 policy_version=policy.policy_version,
                 proposed_action=prop_act,
                 shap_top_factors=[{"feature": rc, "shap_value": 0.25} for rc in (res_a["reason_codes"] or ["RC_SHAP"])[:3]],
-                skeptic_llm=None,
+                skeptic_llm=call_llm_here,
             )
             act_b = str(out_b["final_action"])
+            if llm_stats is not None and is_borderline_relax:
+                voted = (
+                    bool(llm_stats["raw_votes"][-1]["veto_relaxation"])
+                    if len(llm_stats["raw_votes"]) > before_votes
+                    else bool(out_b.get("veto_relaxation"))
+                )
+                live_y.append(y_true)
+                live_veto.append(voted)
+                always_veto.append(True)
+                if voted and y_true == 1:
+                    live_fn_saved_vs_approve += 1
+                elif voted and y_true == 0:
+                    live_fp_added_vs_approve += 1
             if out_b.get("veto_relaxation"):
                 gray_veto_cnt += 1
                 if y_true == 1:
@@ -294,26 +440,54 @@ def run_ab_benchmark(
     ka = sum(arm_a_ok)
     kb = sum(arm_b_ok)
     n_tot = len(sampled)
+    fp_sha = hashlib.sha256((REPO_ROOT / "reports" / "frozen_policy_m6.json").read_bytes()).hexdigest()[:16]
 
-    report = {
+    llm_diagnostics: dict[str, Any] | None = None
+    if llm_stats is not None:
+        lats = llm_stats["latencies_ms"]
+        llm_diagnostics = {
+            "model": eff_model,
+            "llm_calls": llm_stats["llm_calls"],
+            "llm_errors": llm_stats["llm_errors"],
+            "prompt_tokens": llm_stats["prompt_tokens"],
+            "completion_tokens": llm_stats["completion_tokens"],
+            "total_tokens": llm_stats["prompt_tokens"] + llm_stats["completion_tokens"],
+            "latency_p50_ms": round(float(np.percentile(lats, 50)), 2) if lats else None,
+            "latency_p95_ms": round(float(np.percentile(lats, 95)), 2) if lats else None,
+            "borderline_relaxation_audit": {
+                "scope": "step_up_cap + manual_review cases where a relaxation to approve was proposed",
+                "raw_llm_skeptic": _compute_cost_table(live_y, live_veto),
+                "always_hold_baseline": _compute_cost_table(live_y, always_veto),
+                "always_approve_baseline": _compute_cost_table(live_y, [False] * len(live_y)),
+                "frauds_held_by_raw_llm": live_fn_saved_vs_approve,
+                "goods_held_by_raw_llm": live_fp_added_vs_approve,
+            },
+        }
+
+    report: dict[str, Any] = {
         "generated_at": datetime.now(UTC).isoformat(),
         "git_sha": _git_sha(),
-        "llm_mode": llm_mode,
+        "llm_mode": eff_mode_label,
         "temporal_isolation": {
             "train_months": [0, 1, 2, 3],
             "tuning_grid_months": [4, 5],
             "dev_debug_month": 6,
             "blind_eval_month": 7,
             "m7_index_sha256": idx_hash,
+            "frozen_policy_sha256_16": fp_sha,
         },
         "honest_boundary": (
             "Executed with deterministic mock Skeptic veto policy (--llm-mode mock). "
             "Reports exact y_m7 decision accuracy, IPW weighting, 95% Wilson CI, and exact binomial McNemar test."
             if llm_mode == "mock"
-            else f"Executed with live LLM mode: {llm_mode}"
+            else (
+                f"Executed LIVE against an OpenAI-compatible endpoint (model={eff_model}, temperature=0) "
+                "ONLY on borderline relaxation proposals (step_up_cap + manual_review); approve/reject remained 0-LLM. "
+                "Reports BOTH the one-way locked Arm B envelope and raw LLM Skeptic cost-ratio discrimination vs always-hold/always-approve baselines."
+            )
         ),
         "m4_m5_cost_ratio_grid": m45_grid,
-        "m7_population_size": int(len(df_m7)),
+        "m7_population_size": len(df_m7),
         "m7_population_fraud_rate": round(float(y_m7.mean()), 6),
         "strata_sampling": strata_meta,
         "arm_a_linear_gateway": {
@@ -339,7 +513,9 @@ def run_ab_benchmark(
         },
         "mcnemar_exact": exact_mcnemar(arm_a_ok, arm_b_ok),
     }
-    dest = out_path or (REPO_ROOT / "reports" / "v22_m7_ab_benchmark.json")
+    if llm_diagnostics is not None:
+        report["live_llm_diagnostics"] = llm_diagnostics
+    dest = out_path or (REPO_ROOT / "reports" / ("v22_m7_ab_benchmark_live.json" if llm_mode == "live" else "v22_m7_ab_benchmark.json"))
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report
@@ -347,15 +523,31 @@ def run_ab_benchmark(
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("--llm-mode", choices=["mock"], default="mock")
+    ap.add_argument("--llm-mode", choices=["mock", "live"], default="mock")
+    ap.add_argument("--base-url", default=None)
+    ap.add_argument("--model", default="wb/deepseek-v4.1-flash")
     ap.add_argument("--n-cases", type=int, default=100)
     ap.add_argument("--out", type=pathlib.Path, default=None)
     args = ap.parse_args()
-    rep = run_ab_benchmark(llm_mode=args.llm_mode, n_cases=args.n_cases, out_path=args.out)
+    rep = run_ab_benchmark(
+        llm_mode=args.llm_mode,
+        base_url=args.base_url,
+        model=args.model,
+        n_cases=args.n_cases,
+        out_path=args.out,
+    )
     a, b, mc = rep["arm_a_linear_gateway"], rep["arm_b_gray_zone_loop"], rep["mcnemar_exact"]
     print(
-        f"AB_OK n={a['n']} armA={a['accuracy']} CI={a['wilson_95_ci']} IPW={a['ipw_weighted_accuracy']} "
+        f"AB_OK mode={rep['llm_mode']} n={a['n']} armA={a['accuracy']} CI={a['wilson_95_ci']} IPW={a['ipw_weighted_accuracy']} "
         f"armB={b['accuracy']} CI={b['wilson_95_ci']} IPW={b['ipw_weighted_accuracy']} "
         f"vetoes={b['relaxation_vetoes_triggered']} held_fraud={b['fraud_cases_held_by_veto']} "
         f"mcnemar_b={mc['arm_a_only_ok_b']} c={mc['arm_b_only_ok_c']} p={mc['exact_p_value']}"
     )
+    if "live_llm_diagnostics" in rep:
+        ld = rep["live_llm_diagnostics"]
+        ba = ld["borderline_relaxation_audit"]
+        print(
+            f"LIVE_LLM calls={ld['llm_calls']} errs={ld['llm_errors']} tok={ld['total_tokens']} "
+            f"p50={ld['latency_p50_ms']}ms p95={ld['latency_p95_ms']}ms | "
+            f"raw_skeptic={ba['raw_llm_skeptic']} | always_hold={ba['always_hold_baseline']} | always_approve={ba['always_approve_baseline']}"
+        )

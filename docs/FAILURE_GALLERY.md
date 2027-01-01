@@ -25,6 +25,9 @@
   3. `rule_guards.py` only redacted top-level PII keys instead of recursing with depth/cycle guards.
 - **Fix & Gate**: All three patched with fail-closed defaults, locked algorithms, SQLite `jti` blacklist, `mode=ro` read-only URI connections, and dedicated unit tests in `tests/test_v22_security_hardening.py` (all 46+ tests pass with `RISKGUARD_AUTH_REQUIRED=true`).
 
-## 5. Pure Tabular Features vs LLM Recall (`McNemar p = 1.0`)
-- **Result**: On the 100-case stratified `M7` benchmark (`--llm-mode mock`), the deterministic linear gateway and the gray-zone investigation loop tied on raw detection accuracy (`0.8000`, Wilson 95% CI `[0.7112, 0.8666]`, IPW weighted `0.9959`, discordant pairs `b=0, c=0`, exact `p=1.0`). The one-way Skeptic blocked all `6` unsafe gray-zone relaxation attempts with zero regression.
-- **Takeaway**: On pure tabular fraud features, LLMs do **not** magically beat calibrated gradient-boosted trees on Recall — so the real-time path stays `0` LLM (`P95 < 20ms`), and the Agent is scoped strictly to asynchronous gray-zone review and one-way relaxation veto.
+## 5. Pure Tabular Features vs LLM Recall (`McNemar p = 1.0`, Mock & Live Verified)
+- **Mock baseline (`reports/v22_m7_ab_benchmark.json`)**: On the 100-case stratified `M7` benchmark (`--llm-mode mock`), the deterministic linear gateway and the gray-zone investigation loop tied on raw detection accuracy (`0.8000`, Wilson 95% CI `[0.7112, 0.8666]`, IPW weighted `0.9959`, discordant pairs `b=0, c=0`, exact `p=1.0`).
+- **Live-LLM empirical falsification (`reports/v22_m7_ab_benchmark_live.json`)**: Running `wb/deepseek-v4.1-flash` (`45` live calls, `0` errors, `15,242` tokens, `p50=1,054.91ms / p95=1,858.98ms`) on the `50` borderline relaxation proposals (`step_up_cap + manual_review`, `4` frauds / `46` goods) yielded:
+  - **Arm A (deterministic gateway)** `0.8000` (`p50=0.306ms`) vs **Arm B (gray-zone + live Skeptic)** `0.7900` (`p95=1,532.599ms`, McNemar `b=1, c=0, p=1.0`, `held_fraud=0`).
+  - **Raw LLM Skeptic cost-ratio comparison**: `TP=0, FP=33, FN=4, TN=13` (`Recall=0.0%, FPR=71.74%`), normalized cost `10:1=1.46 / 20:1=2.26 / 50:1=4.66` — **strictly worse than BOTH** `always_hold` (`0.92 / 0.92 / 0.92`) and `always_approve` (`0.80 / 1.60 / 4.00`).
+- **Decision**: Cut LLMs from numeric accept/reject/relaxation voting on pure tabular BAF features. Keep the decision hot path strictly `0-LLM` (calibrated GBDT + Mondrian CP + Bayes cost-ratio thresholds) and reserve LLMs strictly for unstructured evidence synthesis and analyst-facing explanations.
