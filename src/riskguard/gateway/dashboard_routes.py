@@ -283,6 +283,7 @@ def create_dashboard_router() -> APIRouter:
         only_fallback: bool = False,
         only_unoverridden: bool = False,
         sort_by: str = "default",
+        before_ts: str | None = None,
     ) -> dict[str, Any]:
         ctx = _get_ctx(request)
         authenticate_request(
@@ -301,6 +302,9 @@ def create_dashboard_router() -> APIRouter:
             clauses.append("lt.fallback_used = 1")
         if only_unoverridden:
             clauses.append("COALESCE(oc.override_count, 0) = 0")
+        if before_ts:
+            clauses.append("d.created_at < ?")
+            params.append(before_ts)
         where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         use_el_sort = (sort_by == "expected_loss") or (sort_by == "default" and action == "manual_review")
         order_sql = (
@@ -320,7 +324,15 @@ def create_dashboard_router() -> APIRouter:
             ),
             ovr_counts AS (
                 SELECT decision_id, COUNT(*) AS override_count,
-                       MAX(pending_second_approval) AS has_pending_second
+                       MAX(CASE
+                           WHEN pending_second_approval = 1
+                            AND NOT EXISTS (
+                                SELECT 1 FROM human_overrides h2
+                                WHERE h2.decision_id = human_overrides.decision_id
+                                  AND h2.reason = ('SECOND_APPROVAL:' || human_overrides.override_id)
+                            )
+                           THEN 1 ELSE 0
+                       END) AS has_pending_second
                 FROM human_overrides
                 GROUP BY decision_id
             )
@@ -356,7 +368,8 @@ def create_dashboard_router() -> APIRouter:
                 item["claimed_by"] = None
             item["expected_loss_proxy"] = round(float(item.get("expected_loss_proxy") or 0.0), 2)
             cases.append(item)
-        return {"cases": cases, "sort_mode": "expected_loss" if use_el_sort else "created_at"}
+        next_cursor = cases[-1]["created_at"] if len(cases) == safe_lim else None
+        return {"cases": cases, "sort_mode": "expected_loss" if use_el_sort else "created_at", "next_before_ts": next_cursor}
 
     @router.get("/v1/dashboard/cases/{decision_id}")
     def dashboard_case_detail(decision_id: str, request: Request) -> dict[str, Any]:

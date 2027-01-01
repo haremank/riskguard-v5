@@ -144,6 +144,58 @@ def evaluate_policy_ips_dr(
     return out
 
 
+def run_cross_fitted_dr_ope(
+    p_risk: np.ndarray,
+    y_true: np.ndarray,
+    *,
+    n_folds: int = 5,
+    censor_rejected: bool = True,
+    fn_fp_ratio: float = 20.0,
+    seed: int = 20270107,
+) -> dict[str, Any]:
+    """K-fold cross-fitted DR-OPE eliminating in-sample propensity overfitting + optional censoring stress test."""
+    rng = np.random.default_rng(seed)
+    sim = simulate_semi_synthetic_logged_bandit(p_risk, y_true, fn_fp_ratio=fn_fp_ratio, seed=seed)
+    p = sim["p_risk"]
+    a = sim["a_logged"]
+    r_obs = sim["r_obs"]
+    n = len(p)
+    feat = np.log(p / (1.0 - p)).reshape(-1, 1)
+    # Optional realistic censoring: high-risk logged action=1 drops 40% of fraud labels
+    if censor_rejected:
+        obs_mask = ~((a == 1) & (y_true == 1) & (rng.random(n) < 0.40))
+    else:
+        obs_mask = np.ones(n, dtype=bool)
+
+    e_oof = np.full(n, 0.5, dtype=np.float64)
+    mu0_oof = np.zeros(n, dtype=np.float64)
+    mu1_oof = np.zeros(n, dtype=np.float64)
+    folds = rng.integers(0, n_folds, size=n)
+
+    for k in range(n_folds):
+        tr = (folds != k) & obs_mask
+        va = folds == k
+        lr_e = LogisticRegression(solver="lbfgs")
+        lr_e.fit(feat[tr], a[tr])
+        e_oof[va] = lr_e.predict_proba(feat[va])[:, 1]
+        m0 = tr & (a == 0)
+        m1 = tr & (a == 1)
+        mu0_oof[va] = float(np.mean(r_obs[m0])) if m0.any() else 0.0
+        mu1_oof[va] = float(np.mean(r_obs[m1])) if m1.any() else 0.0
+
+    # Target policy: escalate top risk band (p >= 0.04)
+    pi_target = (p >= 0.04).astype(np.int64)
+    res = evaluate_policy_ips_dr(
+        p, a, r_obs, e_oof, pi_target,
+        mu0_hat=mu0_oof, mu1_hat=mu1_oof,
+        true_r0=sim["r0_true"], true_r1=sim["r1_true"],
+    )
+    res["cross_fitted_folds"] = n_folds
+    res["censor_rejected"] = censor_rejected
+    res["unobserved_pct"] = round(float(1.0 - obs_mask.mean()) * 100.0, 2)
+    return res
+
+
 def run_dr_ope_benchmark(
     *,
     n_mc_trials: int = 20,

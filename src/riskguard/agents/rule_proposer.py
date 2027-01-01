@@ -145,17 +145,27 @@ def propose_candidate_rules_m5_to_m6(
 
         # Build YAML proposal (ALWAYS pending_human_approval, NEVER auto-approved!)
         rule_id = f"CAND_{uuid.uuid4().hex[:8].upper()}"
+        prod_conds: dict[str, float] = {}
+        for f, op, thr in conds:
+            prod_conds[f"{f}_le" if op == "<=" else f"{f}_gt"] = thr
         expr_dict = {
             "id": rule_id,
+            "priority": 500 + len(proposals) * 10,
+            "status": "pending_human_approval",
+            "enabled": False,
+            "mode": "shadow",
             "action": "step_up_cap",
+            "reason_code": f"RC_{rule_id}",
+            "depends_on": [],
             "source_month": 5,
             "sandbox_month": 6,
-            "conditions": [{"field": f, "op": op, "value": thr} for f, op, thr in conds],
+            "conditions": prod_conds,
+            "conditions_list": [{"field": f, "op": op, "value": thr} for f, op, thr in conds],
         }
         expr_yaml = yaml.safe_dump(expr_dict, sort_keys=True)
         # F-03: hash BOTH action and conditions so mutating action changes the fingerprint.
         expr_sha = _expression_sha256(
-            yaml.safe_dump({"action": expr_dict["action"], "conditions": expr_dict["conditions"]}, sort_keys=True)
+            yaml.safe_dump({"action": expr_dict["action"], "conditions": expr_dict["conditions_list"]}, sort_keys=True)
         )
 
         # Respect SQLite Refusal Safety trigger: rejected expression_sha256 is permanently blocked!

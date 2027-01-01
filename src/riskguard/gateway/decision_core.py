@@ -1,8 +1,10 @@
 """Unique 6-level deterministic decision kernel shared by FastAPI gateway and CLI replay/diff."""
 from __future__ import annotations
 
+import hashlib
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from riskguard.gateway.rule_guards import (
@@ -48,6 +50,9 @@ class PolicyParams:
     champion_q1: float | None = None
     # Explicit fallback action for non-hard-reject traffic in rules_only mode (prevents accidental queue avalanches when overridden).
     rules_only_fallback_action: Action = "manual_review"
+    # v7.0: When frozen policy flagged policy_constraint_violated=True, optionally downgrade auto-reject to this action.
+    policy_constraint_violated: bool = False
+    constraint_violation_action: Action | None = None
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,7 @@ class DecisionResult:
     kill_switch_mode: KillSwitchMode
     effective_execution_mode: str = "normal"
     fallback_reason: str | None = None
+    shadow_rule_hits: list[str] = field(default_factory=list)
 
 
 def _to_finite_float(val: Any) -> float | None:
@@ -106,19 +112,65 @@ def _match_condition(features: dict[str, Any], key: str, expected: Any) -> bool:
     return str(val) == str(expected)
 
 
+def _rule_expired(rule: dict[str, Any], now_utc: datetime) -> bool:
+    exp = rule.get("expires_at")
+    if not exp:
+        return False
+    try:
+        dt = datetime.fromisoformat(str(exp))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return now_utc > dt
+    except ValueError:
+        return False
+
+
+def _in_canary_bucket(rule_id: str, features: dict[str, Any], traffic_pct: float) -> bool:
+    if traffic_pct >= 100.0:
+        return True
+    if traffic_pct <= 0.0:
+        return False
+    key = str(features.get("entity_id") or features.get("idempotency_key") or features.get("TransactionID") or "")
+    h = hashlib.sha256(f"{rule_id}:{key}".encode()).digest()
+    bucket = int.from_bytes(h[:4], "big") % 10000
+    return (bucket / 100.0) < traffic_pct
+
+
 def evaluate_hard_rules(
     features: dict[str, Any],
     rule_config: dict[str, Any],
+    *,
+    include_shadow: bool = False,
 ) -> tuple[list[dict[str, Any]], str, str]:
-    """Validate DAG/priorities and evaluate enabled approved rules in deterministic order."""
+    """Validate DAG/priorities and evaluate enabled approved rules in deterministic order.
+
+    v7.0 supports:
+    - `depends_on` runtime gating (rule evaluates only if all declared deps already matched)
+    - `expires_at` ISO-8601 UTC TTL auto-expiry
+    - `mode: enforce | shadow | canary` (`shadow` never blocks unless `include_shadow=True`)
+    """
     ordered = validate_rule_config(rule_config)
     rule_version = str(rule_config.get("version", "rules-unknown"))
     rule_sha = compute_rule_version_sha(rule_config)
     hits: list[dict[str, Any]] = []
+    matched_ids: set[str] = set()
+    now_utc = datetime.now(UTC)
 
     for rule in ordered:
         if not rule.get("enabled", False) or rule.get("status") != "approved":
             continue
+        if _rule_expired(rule, now_utc):
+            continue
+        deps = [str(d) for d in (rule.get("depends_on") or [])]
+        if deps and not all(d in matched_ids for d in deps):
+            continue
+        mode = str(rule.get("mode") or "enforce").strip().lower()
+        if mode == "shadow" and not include_shadow:
+            continue
+        if mode == "canary":
+            pct = float(rule.get("traffic_pct", 10.0))
+            if not _in_canary_bucket(str(rule["id"]), features, pct):
+                continue
         conds = rule.get("conditions") or {}
         if not conds:
             continue
@@ -127,6 +179,7 @@ def evaluate_hard_rules(
             continue
         if all(_match_condition(features, k, v) for k, v in conds.items()):
             hits.append(rule)
+            matched_ids.add(str(rule["id"]))
     return hits, rule_version, rule_sha
 
 
@@ -152,7 +205,9 @@ def decide_single(
     raw_limit = features.get("proposed_credit_limit")
     parsed_limit = _to_finite_float(raw_limit)
     proposed_limit = parsed_limit if parsed_limit is not None else policy.min_product_limit
-    hits, rule_version, rule_sha = evaluate_hard_rules(features, rule_config)
+    all_hits, rule_version, rule_sha = evaluate_hard_rules(features, rule_config, include_shadow=True)
+    hits = [r for r in all_hits if str(r.get("mode") or "enforce").strip().lower() != "shadow"]
+    shadow_hit_ids = [str(r["id"]) for r in all_hits if str(r.get("mode") or "enforce").strip().lower() == "shadow"]
     hit_ids = [str(r["id"]) for r in hits]
     reason_codes: list[str] = [str(r.get("reason_code") or r["id"]) for r in hits]
 
@@ -179,6 +234,7 @@ def decide_single(
             needs_llm_triage=False,
             kill_switch_mode=kill_switch_mode,
             effective_execution_mode=kill_switch_mode,
+            shadow_rule_hits=shadow_hit_ids,
         )
 
     # Track soft rule floor under DENY_OVERRIDES aggregation.
@@ -303,9 +359,14 @@ def decide_single(
     # P2 - P5 (F-02: cp_gray_zone_triggers_step_up=False keeps tau_step authoritative while recording gray-zone code)
     gray_zone_triggers = policy.cp_gray_zone_triggers_step_up and (kill_switch_mode == "normal") and (cset == "{0,1}")
     if p >= eff_tau_rej:
-        action = "reject"
-        priority_level = "P2_TAU_REJECT"
-        reason_codes.append(model_rc)
+        if policy.policy_constraint_violated and policy.constraint_violation_action is not None:
+            action = policy.constraint_violation_action
+            priority_level = "P2_CONSTRAINT_DOWNGRADE"
+            reason_codes.append("RC_POLICY_CONSTRAINT_DOWNGRADE")
+        else:
+            action = "reject"
+            priority_level = "P2_TAU_REJECT"
+            reason_codes.append(model_rc)
     elif p >= eff_tau_rev:
         action = "manual_review"
         priority_level = "P3_TAU_REVIEW"
@@ -357,4 +418,5 @@ def decide_single(
         kill_switch_mode=kill_switch_mode,
         effective_execution_mode=effective_mode,
         fallback_reason=fallback_reason,
+        shadow_rule_hits=shadow_hit_ids,
     )

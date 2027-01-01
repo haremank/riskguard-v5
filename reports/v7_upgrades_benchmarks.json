@@ -1,0 +1,148 @@
+{
+  "generated_at": "2027-01-01T15:34:47.705603+00:00",
+  "version": "v7.0",
+  "m7_touched": false,
+  "baf_m6_cross_fitted_drope": {
+    "data_split": "BAF_M6_SANDBOX_ONLY",
+    "uncensored": {
+      "dm": 0.80438,
+      "ips": 0.79765,
+      "ips_se": 0.00694,
+      "snips": 0.75811,
+      "dr": 0.77257,
+      "dr_se": 0.00694,
+      "oracle_value": 0.79384,
+      "dm_bias": 0.01054,
+      "ips_bias": 0.00381,
+      "dr_bias": -0.02127,
+      "dr_rel_bias_pct": 2.679,
+      "ips_rel_bias_pct": 0.48,
+      "cross_fitted_folds": 5,
+      "censor_rejected": false,
+      "unobserved_pct": 0.0
+    },
+    "censored_40pct": {
+      "dm": 0.81798,
+      "ips": 0.79682,
+      "ips_se": 0.00698,
+      "snips": 0.75603,
+      "dr": 0.76448,
+      "dr_se": 0.00699,
+      "oracle_value": 0.79384,
+      "dm_bias": 0.02415,
+      "ips_bias": 0.00298,
+      "dr_bias": -0.02935,
+      "dr_rel_bias_pct": 3.698,
+      "ips_rel_bias_pct": 0.375,
+      "cross_fitted_folds": 5,
+      "censor_rejected": true,
+      "unobserved_pct": 0.28
+    }
+  },
+  "ulb_dollar_crc": {
+    "n_rows": 284807,
+    "cal_n_pos": 24,
+    "blind_oot_n_pos": 12,
+    "blind_oot_metrics": {
+      "roc_auc": 0.961589,
+      "pr_auc": 0.379717,
+      "ks": 0.800193,
+      "r_at_1pct_fpr": 0.666667,
+      "r_at_5pct_fpr": 0.75
+    },
+    "dollar_crc_alpha_010_blind": {
+      "tau_auto_approve": 0.0,
+      "budget_alpha": 0.1,
+      "auto_approve_rate": 0.0,
+      "good_auto_approve_rate": 0.0,
+      "dollar_leakage_rate": 0.0,
+      "dollar_blocked_pct": 100.0,
+      "count_leakage_rate": 0.0,
+      "leaked_fraud_dollars": 0.0,
+      "total_fraud_dollars": 1851.7,
+      "budget_satisfied": true,
+      "underpowered": false
+    },
+    "dollar_crc_alpha_020_blind": {
+      "tau_auto_approve": 0.00521965,
+      "budget_alpha": 0.2,
+      "auto_approve_rate": 0.998121,
+      "good_auto_approve_rate": 0.998506,
+      "dollar_leakage_rate": 0.376292,
+      "dollar_blocked_pct": 62.371,
+      "count_leakage_rate": 0.333333,
+      "leaked_fraud_dollars": 696.78,
+      "total_fraud_dollars": 1851.7,
+      "budget_satisfied": false,
+      "underpowered": false
+    },
+    "censored_delayed_aci_sb_bl": {
+      "budget_alpha": 0.15,
+      "overall_dollar_leakage_rate": 0.0,
+      "overall_budget_satisfied": true,
+      "censored_fraud_events_unobserved": 52,
+      "final_alpha_t": 0.15
+    }
+  },
+  "ieee_cis_v7": {
+    "n_rows": 590540,
+    "n_features_before_prune": 500,
+    "n_features_after_prune": 499,
+    "dropped_drift_features": [
+      "D3_anchor_day"
+    ],
+    "hop1_build_sec": 1.38,
+    "best_iteration": 1003,
+    "oot_m5_metrics": {
+      "roc_auc": 0.895152,
+      "pr_auc": 0.507562,
+      "ks": 0.62921,
+      "r_at_1pct_fpr": 0.423997,
+      "r_at_5pct_fpr": 0.599288
+    },
+    "top_2pct": {
+      "precision_at_k": 0.689052,
+      "alerts_per_fraud": 1.45
+    },
+    "gini_stability_m3_m5": {
+      "m3_roc": 0.920779,
+      "m4_roc": 0.910145,
+      "m5_roc": 0.895152,
+      "m5_minus_m3": -0.025628
+    },
+    "dollar_crc_alpha_010_m5": {
+      "tau_auto_approve": 0.01879337,
+      "budget_alpha": 0.1,
+      "auto_approve_rate": 0.712495,
+      "good_auto_approve_rate": 0.733596,
+      "dollar_leakage_rate": 0.135187,
+      "dollar_blocked_pct": 86.481,
+      "count_leakage_rate": 0.128719,
+      "leaked_fraud_dollars": 63574.44,
+      "total_fraud_dollars": 470269.38,
+      "budget_satisfied": false,
+      "underpowered": false
+    },
+    "dollar_crc_alpha_020_m5": {
+      "tau_auto_approve": 0.03194036,
+      "budget_alpha": 0.2,
+      "auto_approve_rate": 0.808394,
+      "good_auto_approve_rate": 0.830296,
+      "dollar_leakage_rate": 0.224537,
+      "dollar_blocked_pct": 77.546,
+      "count_leakage_rate": 0.202458,
+      "leaked_fraud_dollars": 105592.88,
+      "total_fraud_dollars": 470269.38,
+      "budget_satisfied": false,
+      "underpowered": false
+    },
+    "censored_delayed_aci_m5": {
+      "budget_alpha": 0.15,
+      "overall_dollar_leakage_rate": 0.151884,
+      "overall_budget_satisfied": false,
+      "censored_fraud_events_unobserved": 2657,
+      "final_alpha_t": 0.19908
+    },
+    "runtime_sec": 131.96
+  }
+}

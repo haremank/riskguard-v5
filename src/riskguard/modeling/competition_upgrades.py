@@ -438,6 +438,9 @@ def _causal_multi_window_stats(
             cnt_24h[pos] = 0.0
             cnt_7d[pos] = 0.0
             cum_cnt[pos] = 0.0
+            q1.append(t)
+            q24.append(t)
+            q7.append(t)
             run_stats[k][0] = 1.0
             run_stats[k][1] = a if math.isfinite(a) else 0.0
             continue
@@ -495,6 +498,39 @@ def build_ieee_full_434_parquet() -> pathlib.Path:
     joined = tx.join(idf, on="TransactionID", how="left")
     joined.write_parquet(pq, compression="zstd")
     return pq
+
+
+def screen_feature_time_consistency(
+    X_tr: np.ndarray,
+    months_tr: np.ndarray,
+    feature_names: list[str],
+    *,
+    max_single_feature_auc: float = 0.80,
+) -> list[str]:
+    """Train-internal adversarial drift screen (early vs late train months ONLY, zero val/test peeking).
+
+    Drops calendar-memorizing features (e.g., D*_anchor_day) whose single-feature AUROC between early
+    and late training months exceeds max_single_feature_auc.
+    """
+    uniq_m = sorted(np.unique(months_tr).tolist())
+    if len(uniq_m) < 2:
+        return []
+    y_dom = (months_tr == uniq_m[-1]).astype(np.int64)
+    keep_m = (months_tr == uniq_m[0]) | (months_tr == uniq_m[-1])
+    y_sub = y_dom[keep_m]
+    if np.unique(y_sub).size < 2:
+        return []
+    dropped: list[str] = []
+    for j, name in enumerate(feature_names):
+        col = np.asarray(X_tr[keep_m, j], dtype=np.float64)
+        valid = np.isfinite(col)
+        if valid.sum() < 200 or np.unique(col[valid]).size < 3:
+            continue
+        auc = float(roc_auc_score(y_sub[valid], col[valid]))
+        sym_auc = max(auc, 1.0 - auc)
+        if sym_auc > max_single_feature_auc:
+            dropped.append(name)
+    return dropped
 
 
 def run_ieee_434_upgrade() -> dict[str, Any]:

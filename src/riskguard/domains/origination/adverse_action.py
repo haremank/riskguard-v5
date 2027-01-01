@@ -16,6 +16,8 @@ REASON_CODE_CONSUMER_TEXT: dict[str, str] = {
     "FRAUD_RISK_HIGH": "Unable to complete identity and application verification",
     "KNOCKOUT_AGE_MIN": "Application does not meet minimum statutory eligibility requirements",
     "KNOCKOUT_GEO": "Product is not currently offered in the applicant's jurisdiction",
+    "CONSENT_REQUIRED": "Consumer authorization for credit inquiry was not completed",
+    "INVALID_NUMERIC_INPUT": "Application data could not be verified automatically",
 }
 
 BLOCKED_CONSUMER_KEYS: frozenset[str] = frozenset({
@@ -48,7 +50,8 @@ def build_adverse_action_notice(
             continue
         text = REASON_CODE_CONSUMER_TEXT.get(code)
         if text is None:
-            continue
+            # Never silently drop valid non-protected adverse action codes to empty principal_reasons!
+            text = "Application did not meet current underwriting policy criteria"
         if all(r["code"] != code for r in reasons):
             reasons.append({"code": code, "statement": text})
         if len(reasons) >= 4:

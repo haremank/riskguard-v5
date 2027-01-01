@@ -297,8 +297,98 @@ def _cmd_serve(args: argparse.Namespace) -> int:
         m = reg.get(args.dataset)
         from riskguard.data.adapter import verify_artifact_manifest
 
-        verify_artifact_manifest(pathlib.Path(args.artifact_manifest), expected_dataset_manifest=m)
+        mpath = pathlib.Path(args.artifact_manifest)
+        sibling_model = mpath.parent / "lgbm_booster.txt"
+        verify_artifact_manifest(
+            mpath,
+            expected_dataset_manifest=m,
+            model_file_path=sibling_model if sibling_model.exists() else None,
+        )
     uvicorn.run("riskguard.gateway.api:app", host=args.host, port=args.port)
+    return EXIT_OK
+
+
+def _cmd_rules_replay(args: argparse.Namespace) -> int:
+    import yaml
+
+    from riskguard.gateway.decision_core import evaluate_hard_rules
+
+    cfg = yaml.safe_load(pathlib.Path(args.rules).read_text(encoding="utf-8"))
+    lf = pl.scan_parquet(args.data)
+    if args.limit:
+        lf = lf.head(int(args.limit))
+    df = lf.collect()
+    rows = df.to_dicts()
+    tcol = args.target_col if args.target_col in df.columns else None
+    enforced_hits = 0
+    shadow_hits = 0
+    tp = 0
+    fp = 0
+    n_pos = 0
+    n_neg = 0
+    for r in rows:
+        all_h, _, _ = evaluate_hard_rules(r, cfg, include_shadow=True)
+        enf = [h for h in all_h if str(h.get("mode") or "enforce").lower() != "shadow"]
+        shd = [h for h in all_h if str(h.get("mode") or "enforce").lower() == "shadow"]
+        hit_e = len(enf) > 0
+        if hit_e:
+            enforced_hits += 1
+        if shd:
+            shadow_hits += 1
+        if tcol is not None:
+            yv = int(r[tcol])
+            if yv == 1:
+                n_pos += 1
+                if hit_e:
+                    tp += 1
+            else:
+                n_neg += 1
+                if hit_e:
+                    fp += 1
+    out: dict[str, Any] = {
+        "ok": True,
+        "rules": str(args.rules),
+        "n_rows": len(rows),
+        "enforced_hits": enforced_hits,
+        "enforced_hit_rate": round(enforced_hits / max(len(rows), 1), 6),
+        "shadow_hits": shadow_hits,
+    }
+    if tcol is not None:
+        out["precision"] = round(tp / max(tp + fp, 1), 6)
+        out["recall"] = round(tp / max(n_pos, 1), 6)
+        out["fpr"] = round(fp / max(n_neg, 1), 6)
+    _emit(out, as_json=args.json)
+    return EXIT_OK
+
+
+def _cmd_rules_rollback(args: argparse.Namespace) -> int:
+    import os
+    from datetime import UTC, datetime
+
+    import yaml
+
+    from riskguard.gateway.rule_guards import (
+        compute_rule_version_sha,
+        validate_rule_config,
+    )
+
+    target = pathlib.Path(args.target)
+    if not target.exists():
+        raise FileNotFoundError(f"Rules file not found: {target}")
+    cfg = yaml.safe_load(target.read_text(encoding="utf-8"))
+    validate_rule_config(cfg)
+    pointer = pathlib.Path(args.pointer)
+    pointer.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "active_rules_path": str(target),
+        "rule_version": str(cfg.get("version", "unknown")),
+        "rule_version_sha": compute_rule_version_sha(cfg),
+        "switched_at": datetime.now(UTC).isoformat(),
+    }
+    tmp = pointer.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, pointer)
+    _emit({"ok": True, **payload}, as_json=args.json)
     return EXIT_OK
 
 
@@ -357,6 +447,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_sv.add_argument("--dataset", default="baf")
     p_sv.add_argument("--artifact-manifest", default=None)
     p_sv.add_argument("--json", action="store_true", default=False)
+
+    p_ru = sub.add_parser("rules", help="Rule replay sandbox & atomic pointer rollback.")
+    ru_sub = p_ru.add_subparsers(dest="ru_cmd", required=True)
+    p_rr = ru_sub.add_parser("replay", help="Replay YAML rule pack over parquet data.")
+    p_rr.add_argument("--rules", required=True)
+    p_rr.add_argument("--data", required=True)
+    p_rr.add_argument("--target-col", default="fraud_bool")
+    p_rr.add_argument("--limit", type=int, default=None)
+    p_rr.add_argument("--json", action="store_true", default=False)
+    p_rb = ru_sub.add_parser("rollback", help="Atomically switch active rules pointer.")
+    p_rb.add_argument("--target", required=True)
+    p_rb.add_argument("--pointer", default="configs/rules_active.json")
+    p_rb.add_argument("--json", action="store_true", default=False)
     return p
 
 
@@ -382,6 +485,10 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_audit_export(args)
         if args.cmd == "serve":
             return _cmd_serve(args)
+        if args.cmd == "rules" and args.ru_cmd == "replay":
+            return _cmd_rules_replay(args)
+        if args.cmd == "rules" and args.ru_cmd == "rollback":
+            return _cmd_rules_rollback(args)
         return EXIT_ERROR
     except Exception as exc:  # noqa: BLE001 - top-level CLI boundary emits structured JSON errors
         _emit({"ok": False, "error_type": type(exc).__name__, "error": str(exc)}, as_json=bool(getattr(args, "json", False)))

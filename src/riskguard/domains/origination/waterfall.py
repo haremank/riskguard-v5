@@ -202,7 +202,9 @@ def run_origination_waterfall(
     headroom = max_dti * inc - req.existing_monthly_debt
     if headroom > 0 and pd_12m < 0.22:
         unit_pmt = _estimate_monthly_payment(1.0, apr, req.annual_term_months)
-        affordable = min(req.requested_limit, headroom / max(unit_pmt, 1e-9))
+        dti_cap = headroom / max(unit_pmt, 1e-9)
+        # Apply genuine risk-adjusted limit haircut (75%) when DTI passes but PD is elevated (never emit equal-amount counteroffer!)
+        affordable = min(req.requested_limit * 0.75, dti_cap) if (not dti_exceeded and pd_elevated) else min(req.requested_limit, dti_cap)
         if affordable >= min_limit:
             pmt_co = _estimate_monthly_payment(affordable, apr, req.annual_term_months)
             return OriginationDecision(

@@ -232,8 +232,13 @@ def run_universal_train_eval(
     p_ca = _sigmoid(pa * z_ca + pb)
     p_sb = _sigmoid(pa * z_sb + pb)
 
-    # Mondrian CP calibrated strictly on cal split
+    # Mondrian CP calibrated strictly on cal split — report honestly when underpowered!
     cal_pos = int((y_ca == 1).sum())
+    cal_underpowered = cal_pos < manifest.split.min_positives_cal
+    if cal_underpowered:
+        splits.warnings.append(
+            f"CAL_UNDERPOWERED_MONDRIAN_CP: cal_pos={cal_pos} < min_positives_cal={manifest.split.min_positives_cal}"
+        )
     min_pos_eff = min(manifest.split.min_positives_cal, max(1, cal_pos))
     mq = fit_mondrian_quantiles(y_ca, p_ca, alpha_0=0.05, alpha_1=0.10, min_positives=min_pos_eff)
     cp_sb = evaluate_conformal_coverage(y_sb, mondrian_predict_sets_batch(p_sb, mq.q0, mq.q1))
