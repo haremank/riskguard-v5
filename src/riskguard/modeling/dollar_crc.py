@@ -56,17 +56,19 @@ def fit_dollar_crc_threshold(
             underpowered=True,
         )
 
-    # Bounded CRC loss per positive event: L_i(tau) = (amt_i / B_max) * 1[p_i < tau]
-    # Finite-sample guarantee uses normalized dollar risk with +B_max correction for unseen max loss.
+    # Bounded CRC loss per positive event: L_i(tau) = min(amt_i, b_max) * 1[p_i < tau].
+    # Clipping at b_max preserves the finite-sample CRC bound under heavy-tailed dollar losses.
     b_max = float(np.percentile(fraud_amt, 99.0)) if n_pos >= 20 else float(np.max(fraud_amt))
     b_max = max(b_max, 1e-6)
+    fraud_amt_capped = np.minimum(fraud_amt, b_max)
+    total_fraud_capped = float(np.sum(fraud_amt_capped))
     grid = np.unique(np.concatenate(([0.0], np.quantile(p, np.linspace(0.0, 1.0, n_grid)), [1.0])))
 
     best_tau = 0.0
-    best_bound = 0.0
+    best_bound = b_max / (total_fraud_capped + b_max)
     for tau in grid:
-        leaked_amt = float(np.sum(fraud_amt[fraud_p < tau]))
-        crc_bound = (leaked_amt + b_max) / (total_fraud_amt + b_max)
+        leaked_amt = float(np.sum(fraud_amt_capped[fraud_p < tau]))
+        crc_bound = (leaked_amt + b_max) / (total_fraud_capped + b_max)
         if crc_bound <= budget_alpha:
             best_tau = float(tau)
             best_bound = crc_bound
@@ -195,13 +197,17 @@ def simulate_censored_delayed_aci(
             # Compare observed batch fraud-dollar leakage ratio against the *baseline expected fraud dollar pool*
             # (calibrated from initial matured pool fraud-rate * GMV), NOT total approved GMV!
             # Prevents the unit-mismatch bug where sum(fraud)/sum(all_GMV) ~= 0.005 << alpha relaxes tau_t!
+            # Symmetric ACI update: zero-fraud matured batch observes 0 leakage and gently relaxes alpha_t.
             m_pos = int((my == 1).sum())
             if m_pos > 0:
                 leaked_fraud_obs = float(np.sum(ma[my == 1]))
                 est_total_fraud_amt = max(leaked_fraud_obs, float(np.sum(ma)) * init_fraud_dollar_share)
                 obs_leak_share = leaked_fraud_obs / max(est_total_fraud_amt, 1e-6)
                 err_w = min(1.0, m_pos / 5.0)
-                alpha_t = float(np.clip(alpha_t + gamma * err_w * (budget_alpha - obs_leak_share), 0.01, 0.40))
+            else:
+                obs_leak_share = 0.0
+                err_w = 0.2
+            alpha_t = float(np.clip(alpha_t + gamma * err_w * (budget_alpha - obs_leak_share), 0.01, 0.40))
 
         # 2) Fit current Dollar-CRC threshold from matured buffer only (min_positives=20 for rolling adaptation)
         crc = fit_dollar_crc_threshold(

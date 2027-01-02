@@ -93,22 +93,34 @@ class KairosExperimentSandbox:
             )
         self.used_experiments += 1
         ledger_before = self._blind_guard.verify_chain() if self._blind_guard is not None else None
+        eval_exc: Exception | None = None
+        metrics: dict[str, float] | None = None
         try:
             metrics = eval_fn(proposal)
         except Exception as exc:  # noqa: BLE001 — record failed sandbox runs cleanly in OTel
+            eval_exc = exc
+        finally:
+            ledger_changed = (
+                self._blind_guard is not None and self._blind_guard.verify_chain() != ledger_before
+            )
+        if ledger_changed:
             return self._record(
                 proposal,
-                ExperimentVerdict(proposal.proposal_id, "rejected_no_gain", None, None, f"EVAL_ERROR:{type(exc).__name__}"),
+                ExperimentVerdict(
+                    proposal.proposal_id, "blocked_blind_lock", None, None, "BLIND_LEDGER_CHANGED_DURING_EVAL"
+                ),
             )
-        if self._blind_guard is not None:
-            ledger_after = self._blind_guard.verify_chain()
-            if ledger_after != ledger_before:
-                return self._record(
-                    proposal,
-                    ExperimentVerdict(
-                        proposal.proposal_id, "blocked_blind_lock", None, None, "BLIND_LEDGER_CHANGED_DURING_EVAL"
-                    ),
-                )
+        if eval_exc is not None or metrics is None:
+            return self._record(
+                proposal,
+                ExperimentVerdict(
+                    proposal.proposal_id,
+                    "rejected_no_gain",
+                    None,
+                    None,
+                    f"EVAL_ERROR:{type(eval_exc).__name__}" if eval_exc is not None else "EVAL_EMPTY",
+                ),
+            )
         pr = float(metrics.get("pr_auc", float("nan")))
         roc = float(metrics.get("roc_auc", float("nan")))
         if not (math.isfinite(pr) and math.isfinite(roc)):

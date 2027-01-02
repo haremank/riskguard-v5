@@ -343,6 +343,7 @@ def _cmd_shadow_pnl(args: argparse.Namespace) -> int:
         pathlib.Path(args.data),
         label_col=args.label_col,
         action_col=args.action_col,
+        baseline_action_col=args.baseline_action_col,
         amount_col=args.amount_col,
         econ=econ,
         out_dir=pathlib.Path(args.out_dir) if args.out_dir else None,
@@ -514,6 +515,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_pnl.add_argument("--data", required=True)
     p_pnl.add_argument("--label-col", default="fraud_bool")
     p_pnl.add_argument("--action-col", default="action")
+    p_pnl.add_argument("--baseline-action-col", default=None)
     p_pnl.add_argument("--amount-col", default=None)
     p_pnl.add_argument("--fraud-loss", type=float, default=1200.0)
     p_pnl.add_argument("--good-ltv", type=float, default=180.0)

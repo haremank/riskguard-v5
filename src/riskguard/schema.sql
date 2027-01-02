@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS decisions (
     appeal_eligibility TEXT,
     effective_limit    REAL,
     priority_level     TEXT,
-    hard_rule_hits_json TEXT,
+    hard_rule_hits_json TEXT CHECK (hard_rule_hits_json IS NULL OR json_valid(hard_rule_hits_json)),
+    shadow_rule_hits_json TEXT CHECK (shadow_rule_hits_json IS NULL OR json_valid(shadow_rule_hits_json)),
     champion_prob      REAL,
     amount_proxy       REAL,
     created_at         TEXT NOT NULL
@@ -43,7 +44,7 @@ CREATE TABLE IF NOT EXISTS agent_traces (
     tool_calls_json    TEXT NOT NULL CHECK (json_valid(tool_calls_json)),
     aida_triggered     INTEGER NOT NULL DEFAULT 0 CHECK (aida_triggered IN (0, 1)),
     verifier_passed    INTEGER CHECK (verifier_passed IS NULL OR verifier_passed IN (0, 1)),
-    verifier_errors    TEXT,
+    verifier_errors    TEXT CHECK (verifier_errors IS NULL OR json_valid(verifier_errors)),
     output_json        TEXT NOT NULL CHECK (
         json_valid(output_json)
         AND json_extract(output_json, '$.needs_human_review') = 1
@@ -195,7 +196,7 @@ CREATE TABLE IF NOT EXISTS triage_jobs (
     decision_id        TEXT NOT NULL REFERENCES decisions(decision_id),
     policy_version     TEXT NOT NULL,
     input_hash         TEXT NOT NULL,
-    status             TEXT NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'UNKNOWN')),
+    status             TEXT NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'UNKNOWN', 'DEAD_LETTER')),
     lease_expires_at   REAL,
     attempts           INTEGER NOT NULL DEFAULT 0,
     last_error         TEXT,

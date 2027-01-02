@@ -12,7 +12,6 @@ import numpy as np
 from riskguard.data.adapter import sha256_file_hex, verify_artifact_manifest
 from riskguard.data.manifest import DatasetManifest
 from riskguard.gateway.decision_core import PolicyParams, decide_single
-from riskguard.modeling.mondrian_cp import mondrian_predict_set
 
 
 def _sigmoid(z: float) -> float:
@@ -99,11 +98,9 @@ class GenericManifestPredictor:
             model_file_path=booster_path,
         )
         got_state_sha = sha256_file_hex(state_path)
-        raw_state = state_path.read_text(encoding="utf-8")
-        import hashlib
-
-        if got_state_sha != art.state_sha256 and hashlib.sha256(raw_state.strip().encode("utf-8")).hexdigest() != art.state_sha256:
+        if got_state_sha != art.state_sha256:
             raise ValueError("ARTIFACT_STATE_SHA_MISMATCH")
+        raw_state = state_path.read_text(encoding="utf-8")
         state = json.loads(raw_state)
         booster = lgb.Booster(model_str=booster_path.read_text(encoding="utf-8"))
         tau_rev = float(state.get("tau_review", 0.05))
@@ -173,7 +170,7 @@ class GenericManifestPredictor:
             "model_version": self.model_version,
             "policy_version": self.policy_version,
             "prob": round(prob, 8),
-            "conformal_set": mondrian_predict_set(prob, self.q0, self.q1),
+            "conformal_set": res.conformal_set,
             "action": res.action,
             "reason_codes": res.reason_codes,
             "priority_level": res.priority_level,

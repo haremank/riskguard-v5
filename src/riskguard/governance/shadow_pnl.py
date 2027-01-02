@@ -1,4 +1,4 @@
-"""CRO-ready Shadow P&L financial replay calculator (zero fake bank rates; all assumptions explicit)."""
+"""CRO-ready Shadow P&L financial replay calculator (fail-closed validation + optional incumbent baseline)."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,8 @@ from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
-import polars as pl
+
+_VALID_ACTIONS = frozenset({"approve", "step_up_cap", "manual_review", "reject"})
 
 
 @dataclass(frozen=True)
@@ -25,27 +26,12 @@ class UnitEconomics:
     analyst_good_release_rate: float = 0.94
 
 
-def compute_shadow_pnl(
-    y_true: np.ndarray,
-    actions: np.ndarray,
-    *,
-    amounts: np.ndarray | None = None,
-    econ: UnitEconomics | None = None,
-) -> dict[str, Any]:
-    """Compare tiered RiskGuard actions against approve-all baseline using buyer unit economics."""
-    e = econ or UnitEconomics()
-    y = np.asarray(y_true, dtype=np.int64)
-    act = np.asarray([str(a) for a in actions], dtype=object)
-    n = len(y)
-    if n == 0:
-        raise ValueError("Shadow P&L requires at least 1 row")
-
-    fraud_loss_vec = (
-        np.maximum(np.nan_to_num(np.asarray(amounts, dtype=np.float64), nan=0.0), 0.0)
-        if amounts is not None
-        else np.full(n, e.fraud_loss_per_case, dtype=np.float64)
-    )
-
+def _eval_policy_cost(
+    y: np.ndarray,
+    act: np.ndarray,
+    fraud_loss_vec: np.ndarray,
+    e: UnitEconomics,
+) -> dict[str, float]:
     is_fraud = y == 1
     is_good = ~is_fraud
     is_app = act == "approve"
@@ -53,27 +39,66 @@ def compute_shadow_pnl(
     is_rev = act == "manual_review"
     is_rej = act == "reject"
 
-    # Baseline: approve all (zero review/step-up/bureau cost savings, 100% fraud leaks).
-    base_fraud_loss = float(np.sum(fraud_loss_vec[is_fraud]))
-    base_total_cost = base_fraud_loss
-
-    # Tiered policy realized expectations.
-    leaked_fraud_loss = float(
+    leaked = float(
         np.sum(fraud_loss_vec[is_fraud & is_app])
         + (1.0 - e.step_up_fraud_deterrence) * np.sum(fraud_loss_vec[is_fraud & is_step])
         + (1.0 - e.analyst_review_catch_rate) * np.sum(fraud_loss_vec[is_fraud & is_rev])
     )
-    false_pos_ltv_loss = float(
+    fp_ltv = float(
         np.sum(is_good & is_rej) * e.good_ltv_per_account
         + np.sum(is_good & is_rev) * (1.0 - e.analyst_good_release_rate) * e.good_ltv_per_account
         + np.sum(is_good & is_step) * e.step_up_good_dropout * e.good_ltv_per_account
     )
-    ops_cost = float(np.sum(is_rev) * e.manual_review_cost + np.sum(is_step) * e.step_up_cost)
+    ops = float(np.sum(is_rev) * e.manual_review_cost + np.sum(is_step) * e.step_up_cost)
     bureau_saved = float(np.sum(is_rej) * e.bureau_cost_saved_per_fast_reject)
+    return {
+        "leaked_fraud_loss": leaked,
+        "false_positive_ltv_loss": fp_ltv,
+        "ops_cost": ops,
+        "bureau_cost_saved": bureau_saved,
+        "total_cost": leaked + fp_ltv + ops - bureau_saved,
+    }
 
-    tiered_total_cost = leaked_fraud_loss + false_pos_ltv_loss + ops_cost - bureau_saved
-    net_savings = base_total_cost - tiered_total_cost
-    fraud_saved = base_fraud_loss - leaked_fraud_loss
+
+def _validate_actions(arr: np.ndarray, name: str) -> np.ndarray:
+    norm = np.asarray([str(a).strip() for a in arr], dtype=object)
+    bad = sorted({str(a) for a in norm if a not in _VALID_ACTIONS})
+    if bad:
+        raise ValueError(f"UNKNOWN_ACTION_IN_{name.upper()}: {bad}; allowed={sorted(_VALID_ACTIONS)}")
+    return norm
+
+
+def compute_shadow_pnl(
+    y_true: np.ndarray,
+    actions: np.ndarray,
+    *,
+    amounts: np.ndarray | None = None,
+    baseline_actions: np.ndarray | None = None,
+    econ: UnitEconomics | None = None,
+) -> dict[str, Any]:
+    """Compare tiered RiskGuard actions against approve-all (and optional incumbent policy) fail-closed."""
+    e = econ or UnitEconomics()
+    y = np.asarray(y_true, dtype=np.int64)
+    act = _validate_actions(actions, "actions")
+    n = len(y)
+    if n == 0:
+        raise ValueError("Shadow P&L requires at least 1 row")
+    if len(act) != n:
+        raise ValueError("y_true and actions must have identical length")
+    if not np.all(np.isin(y, [0, 1])):
+        raise ValueError("y_true must contain strictly binary 0/1 labels")
+
+    if amounts is not None:
+        raw_amt = np.asarray(amounts, dtype=np.float64)
+        if len(raw_amt) != n or not np.all(np.isfinite(raw_amt)) or np.any(raw_amt < 0.0):
+            raise ValueError("amounts must be finite, non-negative, and match y_true length")
+        fraud_loss_vec = raw_amt
+    else:
+        fraud_loss_vec = np.full(n, e.fraud_loss_per_case, dtype=np.float64)
+
+    base_fraud_loss = float(np.sum(fraud_loss_vec[y == 1]))
+    rg = _eval_policy_cost(y, act, fraud_loss_vec, e)
+    net_savings = base_fraud_loss - rg["total_cost"]
 
     tiers = {
         k: {
@@ -84,10 +109,10 @@ def compute_shadow_pnl(
         for k in ("approve", "step_up_cap", "manual_review", "reject")
     }
 
-    return {
+    out: dict[str, Any] = {
         "n_rows": n,
-        "n_fraud": int(np.sum(is_fraud)),
-        "fraud_rate": round(float(np.mean(is_fraud)), 6),
+        "n_fraud": int(np.sum(y == 1)),
+        "fraud_rate": round(float(np.mean(y == 1)), 6),
         "uses_transaction_amounts": amounts is not None,
         "unit_economics_assumptions": {
             "fraud_loss_per_case": e.fraud_loss_per_case,
@@ -102,20 +127,33 @@ def compute_shadow_pnl(
         },
         "baseline_approve_all": {
             "fraud_loss": round(base_fraud_loss, 2),
-            "total_cost": round(base_total_cost, 2),
+            "total_cost": round(base_fraud_loss, 2),
         },
         "riskguard_tiered": {
-            "leaked_fraud_loss": round(leaked_fraud_loss, 2),
-            "fraud_dollars_saved": round(fraud_saved, 2),
-            "false_positive_ltv_loss": round(false_pos_ltv_loss, 2),
-            "ops_cost": round(ops_cost, 2),
-            "bureau_cost_saved": round(bureau_saved, 2),
-            "total_cost": round(tiered_total_cost, 2),
+            "leaked_fraud_loss": round(rg["leaked_fraud_loss"], 2),
+            "fraud_dollars_saved": round(base_fraud_loss - rg["leaked_fraud_loss"], 2),
+            "false_positive_ltv_loss": round(rg["false_positive_ltv_loss"], 2),
+            "ops_cost": round(rg["ops_cost"], 2),
+            "bureau_cost_saved": round(rg["bureau_cost_saved"], 2),
+            "total_cost": round(rg["total_cost"], 2),
             "net_savings_vs_approve_all": round(net_savings, 2),
-            "net_savings_pct": round((net_savings / base_total_cost) * 100.0, 2) if base_total_cost > 0 else 0.0,
+            "net_savings_pct": round((net_savings / base_fraud_loss) * 100.0, 2) if base_fraud_loss > 0 else 0.0,
         },
         "tiers": tiers,
     }
+    if baseline_actions is not None:
+        b_act = _validate_actions(baseline_actions, "baseline_actions")
+        if len(b_act) != n:
+            raise ValueError("baseline_actions must match y_true length")
+        inc = _eval_policy_cost(y, b_act, fraud_loss_vec, e)
+        inc_net = inc["total_cost"] - rg["total_cost"]
+        out["incumbent_comparison"] = {
+            "incumbent_total_cost": round(inc["total_cost"], 2),
+            "incumbent_leaked_fraud_loss": round(inc["leaked_fraud_loss"], 2),
+            "incremental_net_savings": round(inc_net, 2),
+            "incremental_savings_pct": round((inc_net / inc["total_cost"]) * 100.0, 2) if inc["total_cost"] > 0 else 0.0,
+        }
+    return out
 
 
 def render_shadow_pnl_markdown(report: dict[str, Any]) -> str:
@@ -138,12 +176,20 @@ def render_shadow_pnl_markdown(report: dict[str, Any]) -> str:
         f"| Bureau Pull Cost Saved | $0.00 | ${rg['bureau_cost_saved']:,.2f} |",
         f"| **Net Total Cost** | **${base['total_cost']:,.2f}** | **${rg['total_cost']:,.2f}** |",
         f"| **Net Savings vs Approve-All** | — | **${rg['net_savings_vs_approve_all']:,.2f} ({rg['net_savings_pct']:.1f}%)** |",
+    ]
+    if "incumbent_comparison" in report:
+        ic = report["incumbent_comparison"]
+        lines.extend([
+            "",
+            f"- **Incremental Net Savings vs Incumbent Policy**: **${ic['incremental_net_savings']:,.2f} ({ic['incremental_savings_pct']:.1f}%)** (incumbent total cost `${ic['incumbent_total_cost']:,.2f}`)",
+        ])
+    lines.extend([
         "",
         "## Tier Breakdown",
         "",
         "| Action | Count | Share | Fraud Rate |",
         "| --- | ---: | ---: | ---: |",
-    ]
+    ])
     for k in ("approve", "step_up_cap", "manual_review", "reject"):
         t = report["tiers"][k]
         lines.append(f"| `{k}` | {t['count']:,} | {t['share']*100:.2f}% | {t['fraud_rate']*100:.2f}% |")
@@ -162,15 +208,19 @@ def run_shadow_pnl_from_file(
     *,
     label_col: str = "fraud_bool",
     action_col: str = "action",
+    baseline_action_col: str | None = None,
     amount_col: str | None = None,
     econ: UnitEconomics | None = None,
     out_dir: pathlib.Path | None = None,
 ) -> dict[str, Any]:
+    import polars as pl
+
     df = pl.read_parquet(data_path) if data_path.suffix.lower() == ".parquet" else pl.read_csv(data_path)
     y = df[label_col].to_numpy()
     actions = df[action_col].to_numpy()
+    base_actions = df[baseline_action_col].to_numpy() if (baseline_action_col and baseline_action_col in df.columns) else None
     amounts = df[amount_col].to_numpy() if (amount_col and amount_col in df.columns) else None
-    rep = compute_shadow_pnl(y, actions, amounts=amounts, econ=econ)
+    rep = compute_shadow_pnl(y, actions, amounts=amounts, baseline_actions=base_actions, econ=econ)
     if out_dir is not None:
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "shadow_pnl.json").write_text(json.dumps(rep, indent=2) + "\n", encoding="utf-8")

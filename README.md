@@ -12,7 +12,7 @@
 git clone https://github.com/haremank/riskguard-v5.git
 cd riskguard-v5
 uv venv --python 3.12 .venv
-.venv/bin/pip install -e ".[dev]"   # Windows: .venv\Scripts\pip install -e ".[dev]"
+.venv/bin/pip install -e ".[demo,dev]"   # Windows: .venv\Scripts\pip install -e ".[demo,dev]"
 
 # End-to-end synthetic stream: split -> Mondrian CP -> Dollar-CRC / Delayed-ACI -> Zen parity -> Shadow P&L
 riskguard demo --out-dir ./demo_out
@@ -33,7 +33,7 @@ Most open-source engines focus on **rules & streaming UI**. Most commercial vend
 | **Marble** (ELv2) / **Osprey** (Go) | Strong | Velocity + Case UI | — | — | — |
 | **Stripe Radar / Sardine / Alloy** | Managed | Consortium + KYC | Black-box | — | Vendor SLA |
 | **MAPIE / NannyML / Evidently** | — | Monitoring UI | Partial | Count-based / Drift only | Offline metrics |
-| **RiskGuard (`v7.1`)** | Reuses `zen-engine` (MIT) | Minimal SVG Demo | **SHA-256 Hash-Chain** | **Right-Censored Dollar Budget** | **Public Negative Results** |
+| **RiskGuard (`v7.1.1`)** | Reuses `zen-engine` (MIT) | Minimal SVG Demo | **SHA-256 Hash-Chain** | **Right-Censored Dollar Budget** | **Public Negative Results** |
 
 > **When NOT to use RiskGuard**: If you have a small team and need turnkey device fingerprinting, consortium blacklists, KYC vendor orchestration, or chargeback guarantees on day one, buy **Stripe Radar / Sardine / Alloy**.
 
@@ -43,40 +43,44 @@ Most open-source engines focus on **rules & streaming UI**. Most commercial vend
 
 ```mermaid
 flowchart LR
-    REQ["Request + Idempotency-Key"] --> GW["FastAPI 0-LLM Hot Path (p50=0.31ms)"]
+    REQ["Request + Idempotency-Key"] --> GW["FastAPI HTTP Gateway\n(p50=12.9ms / p99=24.8ms, kernel 0.31ms)"]
     GW --> RULES["GoRules ZenEngine (MIT) == decision_core\n(shadow / canary / TTL / topo depends_on)"]
     GW --> MOD["Calibrated Model\n(PDO LR / Mono LGBM+Platt / ManifestPredictor)"]
     MOD --> CP["Mondrian CP / Dollar-CRC / Delayed-ACI\n{0} / {1} / {0,1} / EMPTY"]
-    CP --> DB["Immutable SQLite WAL / PG16\ndecisions + outcomes + runtime_state + overrides"]
+    CP --> DB["SQLite WAL (PG16 Schema Blueprint)\ndecisions + outcomes + runtime_state + overrides"]
     CP -->|"manual_review only"| GZ["Bounded Gray-Zone + Fail-Closed Verifier"]
     DB --> PNL["Shadow P&L & SR 26-2 Model Card"]
 ```
 
-### Core Highlights (`v7.1.0`)
+### Core Highlights (`v7.1.1`)
 
-- **Strict 0-LLM decision hot path** (`p50 = 0.306 ms`, offline–online parity max prob diff `4.99e-11`, `NaN/Inf` fail-closed to `manual_review`).
-- **Rule parity guarantee**: `ZenRuleEngineAdapter` and `decision_core.evaluate_hard_rules()` share topological DAG ordering, ISO-8601 TTL expiry (invalid TTL fails closed), canary routing-key fail-closed bucketing, and shadow isolation.
-- **Universal data contracts & CLI**: `DatasetManifest` + `TemporalSplitter` + `BlindLockGuard` SHA-256 hash chain + `riskguard serve --artifact-manifest` wired directly through `decision_core.decide_single()`.
-- **Delayed label feedback & persistent kill switch**: `POST /v1/risk/outcomes` (immutable append-only chargeback/default table) and `gateway_runtime_state` (persisted kill-switch mode across restarts).
-- **Honesty guardrails everywhere**: `UNDERPOWERED`, `DEGENERATE_ALL_REJECT`, `raw_ess_warning`, and `NOT_APPLICABLE` (on non-temporal datasets like GMSC) prevent silent vanity wins.
+- **Strict 0-LLM decision hot path**: in-process scoring kernel `p50 = 0.306 ms` (`v22_m7_ab_benchmark_live.json`), FastAPI + SQLite WAL end-to-end `p50 = 12.88 ms / p95 = 19.65 ms / p99 = 24.75 ms` (`m7_blind_test_result.json`), offline–online parity max prob diff `4.99e-11`, `NaN/Inf` fail-closed to `manual_review`.
+- **Rule parity & audit guarantee**: `ZenRuleEngineAdapter` and `decision_core.evaluate_hard_rules()` share topological DAG ordering, ISO-8601 TTL expiry, canary routing-key fail-closed bucketing, numeric string coercion, and shadow isolation (`shadow_rule_hits_json` persisted in `decisions`).
+- **Unified governed serving**: `riskguard serve --artifact-manifest` attaches `GenericManifestPredictor` directly into `create_app()` — inheriting JWT revocation, CSRF/security headers, PII redaction, and immutable `decisions` audit logging (fail-closed if env missing).
+- **Delayed label feedback & resettable kill switch**: `POST /v1/risk/outcomes` (ISO-8601 validated, maturity-filtered summary), `gateway_runtime_state` (`PRAGMA data_version` cross-worker sync + `POST /v1/platform/kill-switch/reset`), and dynamic `rules_active.json` pointer hot reload.
+- **Visual proof**:
+
+![M7 Model Comparison](docs/assets/fig1_m7_model_comparison.png)
+![Mondrian vs Marginal Conformal Coverage](docs/assets/fig2_mondrian_vs_marginal.png)
 
 ---
 
-## Verified Real-Data Benchmarks (Receipts Included)
+## Verified Real-Data Benchmarks (Exact Receipt Source per Row)
 
-| Dataset | Contract | Scale | Blind Holdout `ROC / PR / KS` | Key Finding / Honest Limit |
+| Dataset / Run | Contract / Source JSON | Scale | Blind Holdout `ROC / PR / KS` | Key Finding / Honest Limit |
 | --- | --- | ---: | --- | --- |
-| **Feedzai BAF** (`M7`) | `M0-3 / M4 / M5 / M6 / M7` | `1,000,000` | `0.8897 / 0.2020 / 0.6235` | Mondrian `Y=1` cov **`87.40%`** vs Marginal `0.00%`; `FPR_Ratio=2.325` (P2 red light); `Domain AUROC=0.9818` (`raw_ess_ratio=0.0148`!) |
-| **IEEE-CIS Fraud** (`M5`) | `event_time_with_embargo` | `590,540` | `0.8952 / 0.5076` (v7 single)<br>`0.8947 / 0.5145` (v6.2 blend) | `Censored Delayed-ACI` (`α=0.15`, `2,730` censored frauds): **`11.98% <= 15%`** leak at **`68.05%`** auto-approve; static `Dollar-CRC` exceeded budget |
-| **ULB Credit Card** | `event_time_with_embargo` | `284,807` | `0.9649 / 0.4965 / 0.8429` | Fixed `platt_a: 3e-6 → 0.9839`; tiny blind set (`n_pos=12`, `cal=24`) flags `UNDERPOWERED` / `DEGENERATE_ALL_REJECT` at `α=0.10` |
-| **Give Me Some Credit** | `cross_sectional_iid_only` | `150,000` | `0.8646 / 0.4018 / 0.5816` | No time axis → `OOT` & `Gini Stability` strictly marked `NOT_APPLICABLE` |
-| **Live-LLM A/B (`M7`)** | 45 live calls (`n=100`) | `50` borderline | `armA=0.80` vs `armB=0.79` | Raw LLM Skeptic: **`TP=0, FP=33, Recall=0%, FPR=71.7%`**, `p95=1.53s` → cut from hot path ([case study](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md)) |
+| **Feedzai BAF** (`M7`) | `m7_blind_test_result.json` | `1,000,000` | `0.8897 / 0.2020 / 0.6235` | Mondrian `Y=1` cov **`87.40%`** vs Marginal `0.00%`; `FPR_Ratio`: `2.325` (`@5% FPR oracle`) / `2.5465` (`M4–M5 cal`, `v23_fairness_pareto_m7.json`) / `2.7544` (`policy rev+rej`); `Domain AUROC=0.9818` (`M0–M3 vs M7`) / `0.9815` (`M5 vs M7`, `raw_ess_ratio=0.0148`!) |
+| **IEEE-CIS Fraud** (`M5`) | `v7_upgrades_benchmarks.json`<br>`competition_upgrades_v62.json` | `590,540` | `0.8952 / 0.5076` (v7 single)<br>`0.8947 / 0.5145` (v6.2 blend) | `Censored Delayed-ACI` (`α=0.15`, `2,730` censored frauds): **`11.98% <= 15%`** leak at **`68.05%`** auto-approve (`OK`); static `Dollar-CRC` `BUDGET_EXCEEDED` |
+| **ULB Credit Card** (`v6.2`) | `competition_upgrades_v62.json` | `284,807` | `0.9649 / 0.4965 / 0.8429` | Fixed `platt_a: 3e-6 → 0.9839` (unweighted blend) |
+| **ULB Credit Card** (`v7 CRC`) | `v7_upgrades_benchmarks.json` | `284,807` | `0.9616 / 0.3797 / 0.8002` | Tiny blind set (`n_pos=12`, `cal=24`) flags `UNDERPOWERED` / `DEGENERATE_ALL_REJECT` at `α=0.10` |
+| **Give Me Some Credit** | `competition_upgrades_v62.json` | `150,000` | `0.8646 / 0.4018 / 0.5816` | No time axis → `OOT` & `Gini Stability` strictly marked `NOT_APPLICABLE` |
+| **Live-LLM A/B (`M7`)** | `v22_m7_ab_benchmark_live.json` | `50` borderline | `armA=0.80` vs `armB=0.79` | `deepseek-v4.1-flash`: **`TP=0, FP=33, FPR=71.7%`**, `p95=1.53s` → cut from hot path ([case study](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md)) |
 
 ---
 
 ## Modular Packaging & Optional Reference Modules
 
-Base `riskguard` keeps core dependencies installable with focused extras (`[core]`, `[modeling]`, `[gateway]`, `[llm]`, `[viz]`, `[platform]`, `[monitoring]`, `[dev]`).
+Base `riskguard` is truly slim (`numpy`, `scipy`, `pydantic`, `pyyaml`). Install only what you need via extras (`[demo]`, `[modeling]`, `[gateway]`, `[llm]`, `[viz]`, `[platform]`, `[monitoring]`, `[dev]`, `[all]`).
 
 Additional **non-core reference modules** are retained cleanly in-tree (zero side effects on the core fraud/credit hot path):
 

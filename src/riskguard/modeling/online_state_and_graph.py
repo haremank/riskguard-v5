@@ -65,6 +65,8 @@ class InMemoryVelocityStore:
             horizon_ts = max(ts_sec, dq[-1][0]) if dq else ts_sec
             while dq and dq[0][0] < horizon_ts - 604800.0:
                 dq.popleft()
+            if ts_sec < horizon_ts - 604800.0:
+                return VelocitySnapshot(0, 0, 0, None, None)
 
             # Compute snapshot strictly against events at or before `ts_sec` (causal, non-negative delta).
             prior = [(t, a) for t, a in dq if t <= ts_sec and t >= ts_sec - 604800.0]
@@ -98,8 +100,14 @@ class InMemoryVelocityStore:
 class SqliteVelocityStore:
     """Durable restart-safe SQLite WAL backing for OnlineVelocityStore (atomic BEGIN IMMEDIATE)."""
 
-    def __init__(self, db_path: str | pathlib.Path) -> None:
+    def __init__(
+        self,
+        db_path: str | pathlib.Path,
+        *,
+        max_events_per_entity: int = 2000,
+    ) -> None:
         self._lock = threading.Lock()
+        self._max_events = max(1, max_events_per_entity)
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False, isolation_level=None, timeout=5.0)
         self._conn.execute("PRAGMA journal_mode=WAL;")
         self._conn.execute("PRAGMA busy_timeout=5000;")
@@ -131,6 +139,9 @@ class SqliteVelocityStore:
                     "DELETE FROM entity_velocity_events WHERE entity_key = ? AND ts_sec < ?",
                     (entity_key, horizon_ts - 604800.0),
                 )
+                if ts_sec < horizon_ts - 604800.0:
+                    self._conn.execute("COMMIT;")
+                    return VelocitySnapshot(0, 0, 0, None, None)
                 rows = self._conn.execute(
                     "SELECT ts_sec, amount FROM entity_velocity_events WHERE entity_key = ? AND ts_sec <= ? AND ts_sec >= ? ORDER BY ts_sec ASC",
                     (entity_key, ts_sec, ts_sec - 604800.0),
@@ -148,6 +159,19 @@ class SqliteVelocityStore:
                 self._conn.execute(
                     "INSERT INTO entity_velocity_events (entity_key, ts_sec, amount) VALUES (?, ?, ?)",
                     (entity_key, float(ts_sec), safe_amt),
+                )
+                # Enforce per-entity cap matching InMemoryVelocityStore.
+                self._conn.execute(
+                    """
+                    DELETE FROM entity_velocity_events
+                    WHERE entity_key = ? AND rowid NOT IN (
+                        SELECT rowid FROM entity_velocity_events
+                        WHERE entity_key = ?
+                        ORDER BY ts_sec DESC, rowid DESC
+                        LIMIT ?
+                    )
+                    """,
+                    (entity_key, entity_key, self._max_events),
                 )
                 self._conn.execute("COMMIT;")
                 return VelocitySnapshot(c1, c24, c7, ts_last, diff)

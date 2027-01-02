@@ -1,4 +1,4 @@
-# ARCHITECTURE.md — RiskGuard (`v7.1.0`)
+# ARCHITECTURE.md — RiskGuard (`v7.1.1`)
 
 标签：`[DET]` 确定性纯代码 ｜ `[ML]` 统计/树模型 ｜ `[LLM]` 有界受控模型 ｜ `[HITL]` 强制人工门
 
@@ -51,10 +51,11 @@ flowchart TB
 - **P4**：`τ_step <= p < τ_rev` → `step_up_cap`（`policy-m6-v2` 设为 `cp_gray_zone_triggers_step_up=false`，避免 `{0,1}` 遮蔽 `tau_step`；灰区集合仍作为 `RC_CONFORMAL_GRAY_ZONE` 标签留痕）
 - **P5**：其余 → `approve`（`limit_multiplier=1.0`，0 LLM 调用）
 
-## 企业级集成与开源底座（`feat/enterprise-platform-v5`）
-- **同步决策主链路（无 LLM）**：上游开户/支付网关 → `POST /v1/risk/evaluate`（可选 `RISKGUARD_AUTH_REQUIRED=true` JWT/API Key + RBAC、`422` 严格特征校验、`Idempotency-Key` 全字段一致重放、`409` 冲突、`gorules/zen` MIT JDM 规则引擎适配器）。
-- **异步副链路（Agent + 出站事件）**：非 `approve` / 覆写 / 规则决策写入 `outbox_events`，支持 `POST /v1/platform/outbox/dispatch` Webhook 推至外部工单/CRM 系统。
-- **控制面与可观测**：`POST /v1/platform/circuit-breakers/evaluate`（15m 真实时间窗熔断写入 `circuit_breaker_events`）、Prometheus `GET /metrics`、`promptfoo` 红队配置（`eval/promptfooconfig.yaml`）、`Dockerfile` + `docker-compose.yml`（FastAPI + PostgreSQL 16 + Redis 7 + Prometheus）。
+## 企业级集成与开源底座（Core Engine vs Optional Reference Modules）
+- **同步决策主链路（0-LLM）**：上游开户/支付网关 → `POST /v1/risk/evaluate`（及复用同一套 JWT 吊销/CSRF/审计管线的 `POST /v1/manifest/evaluate`）→ `Idempotency-Key` 幂等重放、`409` 冲突、`gorules/zen` MIT 引擎与 `decision_core.py` 语义对齐（`shadow`/`canary`/`expires_at`/拓扑 `depends_on`）。
+- **异步副链路（Agent + 延迟标签回流 + 出站事件）**：`POST /v1/risk/outcomes`（不可变延迟拒付/违约标签）、`gateway_runtime_state`（持久化可复位 Kill Switch，`POST /v1/platform/kill-switch/reset`）、`POST /v1/platform/outbox/dispatch` Webhook、`riskguard demo` 零数据体验与 `riskguard shadow-pnl` 财务回放器。
+- **可选参考扩展模块（零副作用、非核心主链路）**：`domains/{origination,collections,content_safety}/`、`agents/kairos_sandbox.py`、`modeling/online_state_and_graph.py`。
+- **存储边界说明**：当前运行时网关基于 **SQLite WAL**；`pg_schema.sql` 为 **PostgreSQL 16 生产 Schema 蓝图**（`ci-pg16-concurrency.yml` 独立验证 `SKIP LOCKED`），尚未替换 `api.py` 的 SQLite 数据访问层。
 
 ## 三边界授权审计（Model / Harness / Workflow）
 1. **Model**：只读工具集、无审批/改库/上线接口、强制 JSON Schema。

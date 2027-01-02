@@ -1,4 +1,4 @@
-# RiskGuard（`v7.1.0` 中文版）
+# RiskGuard（`v7.1.1` 中文版）
 
 **开源共形敞口控制与零泄露风控治理底座** —— 面向反欺诈、信用评分与持牌机构模型风险管理（`SR 26-2` / `NIST AI RMF 1.0`）。
 
@@ -12,7 +12,7 @@
 git clone https://github.com/haremank/riskguard-v5.git
 cd riskguard-v5
 uv venv --python 3.12 .venv
-.venv/bin/pip install -e ".[dev]"   # Windows: .venv\Scripts\pip install -e ".[dev]"
+.venv/bin/pip install -e ".[demo,dev]"   # Windows: .venv\Scripts\pip install -e ".[demo,dev]"
 
 # 自动生成脱敏合成流 -> 零泄露切分 -> Mondrian CP -> Dollar-CRC/Delayed-ACI -> Zen 规则一致性 -> Shadow P&L
 riskguard demo --out-dir ./demo_out
@@ -40,9 +40,9 @@ riskguard shadow-pnl --data ./scored.parquet --out-dir ./pnl_out
 2. **诚实口径防自嗨**：`Dollar-CRC` 默认 `min_positives=50`，自动标注 `UNDERPOWERED` / `DEGENERATE_ALL_REJECT`（杜绝 `0%` 放行还标 `budget_satisfied=true`）；`WeightedMondrianCP` 暴露 `raw_ess_warning`（`M7` 原始 `ESS=0.0148`）。
 3. **企业试点闭环**：`riskguard serve --artifact-manifest` 真接线走 `decision_core.decide_single()`；`configs/rules_active.json` 指针统一生效；新增 `POST /v1/risk/outcomes` 不可变延迟标签回流表、`gateway_runtime_state` 持久化熔断态与 `riskguard shadow-pnl` 财务回放器。
 4. **实盘结果（零偷看、含局限）**：
-   - **BAF `M7`（`96,843`）**：Challenger `ROC=0.8897 / PR=0.2020`，Mondrian `Y=1` 覆盖 `87.40%` vs Marginal `0.00%`；诚实亮红灯 `FPR_Ratio=2.325`、`Domain AUROC=0.9818`、`policy-m6-v2` 标 `policy_constraint_violated=true`。
-   - **IEEE-CIS `OOT M5`（`590,540`）**：`v6.2` 三模 `PR=0.5145`，`v7.0` 单模 `ROC=0.8952 / PR=0.5076`；`Censored Delayed-ACI (α=0.15)` 自动放行 `68.05%` 且真实金额漏损 `11.98% <= 15%`。
-   - **ULB（`284,807`）**：修复校准坍缩（`platt_a: 3e-6 → 0.9839`），`ROC=0.9649 / PR=0.4965`；`α=0.10` 小样本诚实标 `UNDERPOWERED` / `DEGENERATE_ALL_REJECT`。
+   - **BAF `M7`（`96,843`）**：Challenger `ROC=0.8897 / PR=0.2020`，进程内纯评分 `p50=0.31ms`，FastAPI+SQLite 端到端 `p50=12.88ms / p99=24.75ms`；Mondrian `Y=1` 覆盖 `87.40%` vs Marginal `0.00%`；`FPR_Ratio`: `2.325`（`@5% FPR oracle`）/ `2.5465`（`M4–M5 校准`）/ `2.7544`（`rev+rej`）。
+   - **IEEE-CIS `OOT M5`（`590,540`）**：`v6.2` 三模 `PR=0.5145`，`v7.0` 单模 `ROC=0.8952 / PR=0.5076`；`Censored Delayed-ACI (α=0.15)` 自动放行 `68.05%` 且真实金额漏损 `11.98% <= 15%`（`OK`）。
+   - **ULB（`284,807`）**：`competition_upgrades_v62.json` 取得 `ROC=0.9649 / PR=0.4965 / KS=0.8429`（修复 `platt_a: 3e-6 → 0.9839`）；`v7_upgrades_benchmarks.json` 单模 CRC 回测为 `ROC=0.9616 / PR=0.3797 / KS=0.8002` 且 `α=0.10` 小样本诚实标 `UNDERPOWERED` / `DEGENERATE_ALL_REJECT`。
    - **GMSC（`150,000`）**：无时间轴诚实降级 `cross_sectional_iid_only` / `Gini Stability=NOT_APPLICABLE`。
    - **Live-LLM 双臂 A/B（`M7`, 45 次真实调用）**：原始 LLM Skeptic `TP=0, FP=33, Recall=0%, FPR=71.7%`、`p95=1.53s` → 决策热路径严守 `0-LLM`。
 

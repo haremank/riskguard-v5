@@ -14,8 +14,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Install dependencies (dev + platform)
-        run: uv pip install --system -e ".[dev,platform]"
+      - name: Install dependencies (demo + modeling + gateway + llm + viz + dev + platform)
+        run: uv pip install --system -e ".[demo,modeling,gateway,llm,viz,dev,platform]"
       - name: Ruff fast bug check (F821,F401,E9) + full lint
         run: |
           ruff check --select F821,F401,E9 src tests scripts

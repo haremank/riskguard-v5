@@ -149,11 +149,21 @@ def compile_rules_to_jdm(
     }
 
 
-def _sanitize_context(features: dict[str, Any]) -> dict[str, Any]:
+def _sanitize_context(features: dict[str, Any], numeric_fields: set[str] | None = None) -> dict[str, Any]:
     clean: dict[str, Any] = {}
+    num_f = numeric_fields or set()
     for k, v in features.items():
         if isinstance(v, float) and (math.isnan(v) or math.isinf(v)):
             clean[k] = None
+        elif k in num_f:
+            if isinstance(v, bool) or v is None:
+                clean[k] = None
+            else:
+                try:
+                    fv = float(v)
+                    clean[k] = fv if math.isfinite(fv) else None
+                except (TypeError, ValueError):
+                    clean[k] = None
         else:
             clean[k] = v
     return clean
@@ -174,6 +184,13 @@ class ZenRuleEngineAdapter:
         ordered = topological_order_rules(validate_rule_config(rule_config))
         self._rules_meta: dict[str, dict[str, Any]] = {str(r["id"]): r for r in ordered}
         self._topo_ids: list[str] = [str(r["id"]) for r in ordered]
+        num_fields: set[str] = set()
+        for r in ordered:
+            for k in (r.get("conditions") or {}):
+                for sfx in ("_gt", "_ge", "_lt", "_le"):
+                    if str(k).endswith(sfx):
+                        num_fields.add(str(k)[: -len(sfx)])
+        self._numeric_fields = num_fields
         self.jdm = compile_rules_to_jdm(rule_config, include_shadow=include_shadow, now_utc=now_utc)
         self._engine = zen.ZenEngine()
         self._decision = self._engine.create_decision(json.dumps(self.jdm))
@@ -185,7 +202,7 @@ class ZenRuleEngineAdapter:
         now_utc: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """Evaluate JDM decision table and apply runtime TTL, canary, shadow & depends_on parity guards."""
-        res = self._decision.evaluate(_sanitize_context(features))
+        res = self._decision.evaluate(_sanitize_context(features, self._numeric_fields))
         raw = res.get("result")
         raw_hits = [item for item in raw if isinstance(item, dict) and item.get("hit") is True] if isinstance(raw, list) else []
         hit_by_id = {str(item.get("rule_id")): item for item in raw_hits}

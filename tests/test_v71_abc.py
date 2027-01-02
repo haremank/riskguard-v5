@@ -357,3 +357,108 @@ def test_outcomes_feedback_persisted_kill_switch_and_rules_pointer(tmp_path: pat
     )
     monkeypatch.setattr(api_mod, "REPO_ROOT", fake_root)
     assert resolve_active_rules_path() == alt
+
+
+def test_v711_round2_hardening_regressions(tmp_path: pathlib.Path) -> None:
+    from riskguard.agents.verifier import verify_triage_output
+    from riskguard.gateway.api import create_manifest_app
+
+    # 1) Verifier AIDA fail-closed when override_justified omitted or None; wrapper forwards threshold
+    out = {
+        "decision_id": "d_aida",
+        "needs_human_review": True,
+        "recommended_action": "approve",
+        "reported_challenger_prob": 0.30,
+        "reported_champion_score": 410.0,
+        "cited_features": [],
+        "cited_policy_codes": ["CL_01"],
+        "summary": "Review.",
+        "evidence_points": ["Checked."],
+    }
+    ctx_d = {"decision_id": "d_aida", "challenger_prob": 0.30, "champion_score": 410.0, "action": "manual_review"}
+    clauses = [{"code": "CL_01", "text": "Clause"}]
+    for bad_aida in (
+        {"counter_evidence_checked": True, "risk_signals_reviewed": ["high_prob"]},
+        {"counter_evidence_checked": True, "risk_signals_reviewed": ["high_prob"], "override_justified": None},
+        {"counter_evidence_checked": True, "risk_signals_reviewed": ["high_prob"], "override_justified": False},
+    ):
+        ok, errs = verify_triage_output(
+            out, decision_ctx=ctx_d, attributions={}, valid_clauses=clauses,
+            aida_required=True, aida_result=bad_aida,
+        )
+        assert not ok and "AIDA_BLOCKED_UNJUSTIFIED_RELAXATION" in errs
+    with pytest.raises(ValueError, match="INVALID_HIGH_RISK_PROB_THRESHOLD"):
+        verify_triage_output(
+            out, decision_ctx=ctx_d, attributions={}, valid_clauses=clauses,
+            aida_required=False, high_risk_prob_threshold=True,  # type: ignore[arg-type]
+        )
+
+    # 2) ZenEngine numeric string coercion parity with Python decision_core
+    rules_num = {
+        "version": "rules-num-v1",
+        "rules": [
+            {
+                "id": "R_NUM", "priority": 10, "enabled": True, "status": "approved",
+                "action": "manual_review", "conditions": {"amount_gt": 100.0},
+            }
+        ],
+    }
+    py_h, _, _ = evaluate_hard_rules({"amount": "150.5"}, rules_num)
+    zen_h = ZenRuleEngineAdapter(rules_num).evaluate({"amount": "150.5"})
+    assert [h["id"] for h in py_h] == ["R_NUM"] and [h["rule_id"] for h in zen_h] == ["R_NUM"]
+
+    # 3) Kairos detects blind_guard ledger tamper even when eval_fn raises!
+    class _TamperRaiseGuard:
+        def __init__(self) -> None:
+            self.n = 0
+
+        def verify_chain(self) -> tuple[bool, int]:
+            return True, self.n
+
+    g = _TamperRaiseGuard()
+    sb = KairosExperimentSandbox(baseline_pr_auc=0.5, baseline_roc_auc=0.9, blind_guard=g)
+
+    def _boom(_: AgentExperimentProposal) -> dict[str, float]:
+        g.n += 1
+        raise RuntimeError("boom after tamper")
+
+    v = sb.evaluate_proposal(
+        AgentExperimentProposal(
+            proposal_id="p_boom", dataset_id="baf", hypothesis="test raise", feature_or_rule_summary="tamper check"
+        ),
+        _boom,
+    )
+    assert v.status == "blocked_blind_lock"
+
+    # 4) Dollar-CRC non-zero loss bound when tau=0 exceeds budget + Shadow P&L fail-closed & incumbent
+    res_hi = fit_dollar_crc_threshold(
+        np.array([0] * 50 + [1] * 60), np.full(110, 0.9), np.array([10.0] * 109 + [1000.0]), budget_alpha=0.01
+    )
+    assert res_hi.tau_auto_approve == 0.0 and res_hi.cal_dollar_loss_bound > 0.01
+
+    with pytest.raises(ValueError, match="UNKNOWN_ACTION"):
+        compute_shadow_pnl(np.array([1, 0]), np.array(["decline", "approve"]))
+    with pytest.raises(ValueError, match="amounts must be finite"):
+        compute_shadow_pnl(np.array([1, 0]), np.array(["reject", "approve"]), amounts=np.array([float("nan"), 10.0]))
+    pnl_inc = compute_shadow_pnl(
+        np.array([1, 0, 1, 0]),
+        np.array(["reject", "approve", "approve", "approve"]),
+        baseline_actions=np.array(["approve", "approve", "approve", "approve"]),
+        econ=UnitEconomics(fraud_loss_per_case=1000.0),
+    )
+    assert pnl_inc["incumbent_comparison"]["incremental_net_savings"] > 0.0
+
+    # 5) create_manifest_app fails closed without env vars (no silent BAF fallback)
+    with pytest.raises(RuntimeError, match="MISSING_MANIFEST_ENV"):
+        create_manifest_app("", "")
+
+    # 6) SqliteVelocityStore drops out-of-window events & caps max_events_per_entity
+    sq = SqliteVelocityStore(tmp_path / "vel_cap.db", max_events_per_entity=5)
+    try:
+        for i in range(10):
+            sq.observe("e1", 1_000_000.0 + i, 10.0)
+        sq.observe("e1", 100.0, 10.0)  # way older than 7d window -> dropped
+        snap = sq.observe("e1", 1_000_020.0, 10.0)
+        assert snap.cnt_1h == 5
+    finally:
+        sq.close()

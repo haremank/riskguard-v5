@@ -4,7 +4,7 @@
 
 ## 1. The Hype vs. Our Controlled Live-LLM Experiment
 
-In 2026–2027, almost every fintech risk pitch deck promises "AI Agents that autonomously triage and approve borderline fraud cases." We tested that claim on **Feedzai Bank Account Fraud (BAF) `M7`** (`n = 96,843`, fraud rate `1.4746%`) using a strictly isolated, stratified 100-case evaluation (`reports/v22_m7_ab_benchmark_live.json`, 45 live OpenAI-compatible calls, `0` errors, `15,242` tokens):
+In 2026–2027, almost every fintech risk pitch deck promises "AI Agents that autonomously triage and approve borderline fraud cases." We tested that claim on **Feedzai Bank Account Fraud (BAF) `M7`** (`n = 96,843`, fraud rate `1.4746%`) using a strictly isolated, stratified 100-case evaluation (`reports/v22_m7_ab_benchmark_live.json`, model: `wb/deepseek-v4.1-flash`, 45 live OpenAI-compatible calls, `0` errors, `15,242` tokens):
 
 | Policy / Arm | Accuracy | Latency (`p50` / `p95`) | Borderline Frauds Held (`n=4`) | Good Accounts Vetoed (`n=46`) |
 | --- | :---: | :---: | :---: | :---: |
@@ -13,7 +13,9 @@ In 2026–2027, almost every fintech risk pitch deck promises "AI Agents that au
 
 At every cost ratio (`10:1 / 20:1 / 50:1`), the raw LLM Skeptic scored **worse normalized cost (`1.46 / 2.26 / 4.66`)** than *both* trivial baselines (`always_hold: 0.92`, `always_approve: 0.80 / 1.60 / 4.00`; exact left-tail hypergeometric `p = 0.0103`).
 
-**Decision**: Remove LLMs from numeric accept/reject/relaxation voting completely. Keep the hot path strictly `0-LLM` (`p50 = 0.31 ms`, offline–online parity max probability delta `4.99e-11`).
+> **Statistical caveat**: `n = 4` borderline frauds is far too small to claim *every* frontier model fails forever on tabular fraud. However, **`71.74%` false-positive veto rate (`33/46` good accounts)** plus a **`~5,000×` tail latency jump (`0.31 ms → 1,532.60 ms`)** is already decisive engineering proof that raw numeric hot-path voting should not go to an LLM.
+
+**Decision**: Remove LLMs from numeric accept/reject/relaxation voting completely. Keep the **in-process decision kernel** strictly `0-LLM` (`p50 = 0.31 ms`, offline–online parity max probability delta `4.99e-11`), while the full FastAPI + SQLite WAL HTTP gateway measures `p50 = 12.88 ms / p95 = 19.65 ms / p99 = 24.75 ms` (`reports/m7_blind_test_result.json`).
 
 ## 2. Catching Our Own "Too Good to Be True" Multimodal Result
 
@@ -55,6 +57,6 @@ Fraud teams don't lose *counts* — they lose *dollars*, and rejected transactio
 Try the zero-data loop yourself in under 10 seconds:
 
 ```bash
-pip install -e ".[modeling,gateway]"
+pip install -e ".[demo]"
 riskguard demo --out-dir ./demo_out
 ```

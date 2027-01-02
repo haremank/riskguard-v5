@@ -1,12 +1,12 @@
 """Zero-data 60-second `riskguard demo` runner (synthetic drift-aware sample, zero real PII).
 
 Showcases RiskGuard's full governance loop without downloading Kaggle datasets:
-1. Generates a deterministic ~1,800-row synthetic account/transaction stream with temporal drift.
+1. Generates a deterministic 3,600-row synthetic account/transaction stream with temporal drift.
 2. Runs strict causal split (train / cal / OOT blind).
 3. Fits calibrated scoring model (LogisticRegression baseline, zero heavy-extra lock-in).
 4. Computes Mondrian CP coverage vs Marginal CP collapse + Dollar-CRC / Delayed-ACI exposure budget.
-5. Verifies GoRules ZenEngine vs decision_core.evaluate_hard_rules() 100% parity (including shadow/canary/TTL/depends_on).
-6. Emits Shadow P&L Markdown + JSON summary into `--out-dir`.
+5. Verifies GoRules ZenEngine vs decision_core.evaluate_hard_rules() 100% parity (shadow/canary/TTL/depends_on).
+6. Emits Shadow P&L Markdown + JSON summary into `--out-dir` and prints a concise terminal overview.
 """
 from __future__ import annotations
 
@@ -121,6 +121,17 @@ def _demo_rules() -> dict[str, Any]:
                 "action": "reject",
                 "reason_code": "RC_DEMO_ESCALATE",
                 "conditions": {"amount_gt": 800.0},
+            },
+            {
+                "id": "DEMO_CANARY_RULE",
+                "priority": 40,
+                "enabled": True,
+                "status": "approved",
+                "mode": "canary",
+                "traffic_pct": 10.0,
+                "action": "step_up_cap",
+                "reason_code": "RC_DEMO_CANARY",
+                "conditions": {"velocity_ge": 2.5},
             },
         ],
     }

@@ -37,6 +37,7 @@ def connect_audit_db(
             ("effective_limit", "REAL"),
             ("priority_level", "TEXT"),
             ("hard_rule_hits_json", "TEXT"),
+            ("shadow_rule_hits_json", "TEXT"),
             ("champion_prob", "REAL"),
             ("amount_proxy", "REAL"),
         ):

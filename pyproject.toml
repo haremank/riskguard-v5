@@ -1,39 +1,31 @@
 [project]
 name = "riskguard"
-version = "7.1.0"
-description = "Open-source conformal exposure & zero-leakage risk governance harness (BAF, IEEE-CIS, ULB, GMSC)"
+version = "7.1.1"
+description = "Open-source conformal exposure control & zero-leakage risk governance harness (BAF, IEEE-CIS, ULB, GMSC)"
 readme = "README.md"
+license = {text = "MIT"}
+keywords = ["fraud-detection", "conformal-prediction", "risk-management", "model-governance", "fintech"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
 requires-python = ">=3.11,<3.13"
 dependencies = [
-    "polars>=1.0",
-    "pandas>=2.2",
-    "pyarrow>=16.0",
     "numpy>=1.26,<2.2",
     "scipy>=1.13",
-    "duckdb>=1.1",
-    "lightgbm>=4.5",
-    "scikit-learn>=1.5",
-    "optbinning>=0.19",
-    "shap>=0.46",
-    "pandera>=0.24",
-    "pyyaml>=6.0",
-    "fastapi>=0.115",
-    "uvicorn>=0.32",
     "pydantic>=2.9",
-    "httpx>=0.27",
-    "openai>=1.50",
-    "matplotlib>=3.9",
-    "zen-engine>=2.0",
-    "prometheus-client>=0.21",
-    "PyJWT>=2.9",
+    "pyyaml>=6.0",
 ]
 
+[project.urls]
+Repository = "https://github.com/haremank/riskguard-v5"
+
 [project.optional-dependencies]
-core = [
-    "numpy>=1.26,<2.2",
-    "scipy>=1.13",
-    "pydantic>=2.9",
-    "pyyaml>=6.0",
+demo = [
+    "scikit-learn>=1.5",
+    "zen-engine>=2.0",
 ]
 modeling = [
     "polars>=1.0",
@@ -72,7 +64,7 @@ monitoring = [
     "nannyml>=0.13",
 ]
 all = [
-    "riskguard[dev,platform,monitoring]",
+    "riskguard[demo,modeling,gateway,llm,viz,dev,platform,monitoring]",
 ]
 
 [project.scripts]

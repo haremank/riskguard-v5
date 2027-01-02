@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1", "[::1]", "testserver"})
 _CTX_INIT_LOCK = threading.RLock()
@@ -98,6 +98,19 @@ class OutcomeRequest(BaseModel):
     observed_at: str | None = None
     matured_at: str | None = None
 
+    @field_validator("observed_at", "matured_at")
+    @classmethod
+    def _validate_iso_ts(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            return None
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC).isoformat()
+
 
 def resolve_active_rules_path(default_path: pathlib.Path | None = None) -> pathlib.Path:
     """Resolve active rules YAML via atomic `configs/rules_active.json` pointer when present."""
@@ -146,19 +159,67 @@ class GatewayContext:
         self._cfg_lock = threading.RLock()
         self._runtime_override_mode: KillSwitchMode | None = None
         self._runtime_override_llm: bool | None = None
+        self._last_data_version: int = -1
+        self._manifest_predictor: Any | None = None
         self._load_persisted_runtime_state()
 
     def _load_persisted_runtime_state(self) -> None:
         with self.db_lock:
+            dv_row = self.conn.execute("PRAGMA data_version;").fetchone()
+            dv = int(dv_row[0]) if dv_row else 0
             rows = self.conn.execute(
                 "SELECT state_key, state_value FROM gateway_runtime_state"
             ).fetchall()
+        mode_val: KillSwitchMode | None = None
+        llm_val: bool | None = None
         for r in rows:
             k, v = str(r["state_key"]), str(r["state_value"])
             if k == "kill_switch_mode" and v in ("normal", "champion_only", "rules_only"):
-                self._runtime_override_mode = v  # type: ignore[assignment]
+                mode_val = v  # type: ignore[assignment]
             elif k == "llm_triage_enabled":
-                self._runtime_override_llm = v.lower() == "true"
+                llm_val = v.lower() == "true"
+        self._runtime_override_mode = mode_val
+        self._runtime_override_llm = llm_val
+        self._last_data_version = dv
+
+    def _sync_runtime_state_if_changed(self) -> None:
+        with self.db_lock:
+            dv_row = self.conn.execute("PRAGMA data_version;").fetchone()
+            dv = int(dv_row[0]) if dv_row else 0
+        if dv != self._last_data_version:
+            self._load_persisted_runtime_state()
+
+    def clear_runtime_override(self, *, actor: str, reason: str) -> None:
+        now_iso = datetime.now(UTC).isoformat()
+        prev_mode, _ = self.read_kill_switch()
+        with self.db_lock, immediate_tx(self.conn):
+            self.conn.execute("DELETE FROM gateway_runtime_state WHERE state_key IN ('kill_switch_mode', 'llm_triage_enabled')")
+            self.conn.execute(
+                """
+                INSERT INTO circuit_breaker_events (
+                    event_id, tier, metric_name, metric_value, threshold_value,
+                    previous_mode, new_mode, action_taken, reason, created_at
+                ) VALUES (?, 'p0_realtime_15m', 'manual_reset', NULL, NULL, ?, 'yaml_default', 'reset_override', ?, ?)
+                """,
+                (f"cb_{uuid.uuid4().hex[:16]}", prev_mode, f"{actor}: {reason}", now_iso),
+            )
+            enqueue_outbox_event(
+                self.conn,
+                event_type="KillSwitchReset",
+                aggregate_id="gateway_runtime_state",
+                payload={"actor": actor, "reason": reason, "previous_mode": prev_mode},
+            )
+        self._runtime_override_mode = None
+        self._runtime_override_llm = None
+        self._last_data_version = -1
+
+    def _effective_rules_path(self) -> pathlib.Path:
+        """Dynamically follow `configs/rules_active.json` pointer when running against repo default."""
+        default_rules = REPO_ROOT / "configs" / "hard_rules_v1.yaml"
+        pointer = REPO_ROOT / "configs" / "rules_active.json"
+        if pointer.exists():
+            return resolve_active_rules_path(self.rules_path)
+        return self.rules_path if self.rules_path.exists() else default_rules
 
     def persist_runtime_override(self, mode: KillSwitchMode, llm_enabled: bool) -> None:
         now_iso = datetime.now(UTC).isoformat()
@@ -195,6 +256,7 @@ class GatewayContext:
         return parsed
 
     def read_kill_switch(self) -> tuple[KillSwitchMode, bool]:
+        self._sync_runtime_state_if_changed()
         cfg = self._read_yaml_cached(self.kill_switch_path)
         mode = str(cfg.get("mode", "normal"))
         if mode not in ("normal", "champion_only", "rules_only"):
@@ -207,16 +269,17 @@ class GatewayContext:
         return mode, llm_enabled  # type: ignore[return-value]
 
     def read_rules(self) -> dict[str, Any]:
-        return self._read_yaml_cached(self.rules_path)
+        return self._read_yaml_cached(self._effective_rules_path())
 
     def get_zen_adapter(self) -> ZenRuleEngineAdapter:
-        """Return mtime/size-cached GoRules ZenEngine adapter (avoids recompiling JDM per request)."""
-        st = self.rules_path.stat()
+        """Return mtime/size-cached GoRules ZenEngine adapter (follows rules_active.json pointer)."""
+        eff_path = self._effective_rules_path()
+        st = eff_path.stat()
         sig = (st.st_mtime_ns, st.st_size)
         with self._cfg_lock:
             if self._zen_cache is not None and self._zen_cache[0] == sig:
                 return self._zen_cache[1]
-            adapter = ZenRuleEngineAdapter(self._read_yaml_cached(self.rules_path))
+            adapter = ZenRuleEngineAdapter(self._read_yaml_cached(eff_path))
             self._zen_cache = (sig, adapter)
             return adapter
 
@@ -269,6 +332,7 @@ def load_default_context(
 def _row_to_response(row: sqlite3.Row, *, idempotent_replay: bool, redacted_fields: list[str] | None = None) -> dict[str, Any]:
     keys = set(row.keys())
     hard_hits_raw = row["hard_rule_hits_json"] if "hard_rule_hits_json" in keys else None
+    shadow_hits_raw = row["shadow_rule_hits_json"] if "shadow_rule_hits_json" in keys else None
     return {
         "decision_id": row["decision_id"],
         "idempotency_key": row["idempotency_key"],
@@ -288,6 +352,7 @@ def _row_to_response(row: sqlite3.Row, *, idempotent_replay: bool, redacted_fiel
         "appeal_eligibility": row["appeal_eligibility"] if "appeal_eligibility" in keys else None,
         "priority_level": row["priority_level"] if "priority_level" in keys else None,
         "hard_rule_hits": json.loads(hard_hits_raw) if hard_hits_raw else [],
+        "shadow_rule_hits": json.loads(shadow_hits_raw) if shadow_hits_raw else [],
         "reason_codes": json.loads(row["reason_codes_json"]),
         "kill_switch_mode": row["kill_switch_mode"],
         "latency_ms": float(row["latency_ms"]),
@@ -301,7 +366,7 @@ def _row_to_response(row: sqlite3.Row, *, idempotent_replay: bool, redacted_fiel
 def create_app(ctx: GatewayContext | None = None) -> FastAPI:
     from riskguard.gateway.dashboard_routes import create_dashboard_router
 
-    app = FastAPI(title="RiskGuard v7.1 Decision Gateway", version="7.1.0")
+    app = FastAPI(title="RiskGuard v7.1.1 Decision Gateway", version="7.1.1")
     app.state.ctx = ctx
     app.include_router(create_dashboard_router())
 
@@ -446,7 +511,12 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         # Persist canonical model features + full decision contract fields for exact idempotent replay (F-10).
         features_json = json.dumps(canon, sort_keys=True, separators=(",", ":"), allow_nan=False)
         champ_prob_r = round(champ_res["prob"], 10)
+        champ_score_r = round(champ_res["score"], 8)
+        chall_prob_r = round(chall_res["prob"], 10)
+        if not (math.isfinite(champ_score_r) and math.isfinite(champ_prob_r) and math.isfinite(chall_prob_r)):
+            raise HTTPException(status_code=500, detail="NON_FINITE_MODEL_OUTPUT")
         hard_hits_json = json.dumps(dec.hard_rule_hits, ensure_ascii=True)
+        shadow_hits_json = json.dumps(dec.shadow_rule_hits, ensure_ascii=True)
         raw_lim = transformed.get("proposed_credit_limit")
         amount_proxy = float(raw_lim) if isinstance(raw_lim, (int, float)) and not isinstance(raw_lim, bool) and math.isfinite(float(raw_lim)) else None
         try:
@@ -458,9 +528,9 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                         model_version, rule_version, policy_version, prompt_version,
                         champion_score, champion_prob, challenger_prob, conformal_set, action,
                         limit_multiplier, effective_limit, appeal_eligibility, priority_level,
-                        hard_rule_hits_json, reason_codes_json, kill_switch_mode, latency_ms,
-                        trace_id, amount_proxy, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        hard_rule_hits_json, shadow_rule_hits_json, reason_codes_json, kill_switch_mode,
+                        latency_ms, trace_id, amount_proxy, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         decision_id,
@@ -472,9 +542,9 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                         dec.rule_version,
                         c.policy.policy_version,
                         c.policy.prompt_version,
-                        round(champ_res["score"], 8),
+                        champ_score_r,
                         champ_prob_r,
-                        round(chall_res["prob"], 10),
+                        chall_prob_r,
                         dec.conformal_set,
                         dec.action,
                         dec.limit_multiplier,
@@ -482,6 +552,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                         dec.appeal_eligibility,
                         dec.priority_level,
                         hard_hits_json,
+                        shadow_hits_json,
                         json.dumps(dec.reason_codes, ensure_ascii=True),
                         mode,
                         latency_ms,
@@ -503,7 +574,9 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                             "appeal_eligibility": dec.appeal_eligibility,
                         },
                     )
-        except sqlite3.IntegrityError:
+        except sqlite3.IntegrityError as exc:
+            if "idempotency_key" not in str(exc):
+                raise HTTPException(status_code=500, detail=f"AUDIT_DB_INTEGRITY_ERROR: {exc}") from exc
             with c.db_lock:
                 row = c.conn.execute(
                     "SELECT * FROM decisions WHERE idempotency_key = ?", (idem_key,)
@@ -511,7 +584,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             if row is not None and row["feature_sha256"] == feat_sha:
                 response.headers["X-Idempotent-Replay"] = "true"
                 return _row_to_response(row, idempotent_replay=True, redacted_fields=redacted_fields)
-            raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT")
+            raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT") from exc
 
         c.metrics.decisions_total.labels(action=dec.action, kill_switch_mode=mode).inc()
         c.metrics.decision_latency_s.observe(latency_ms / 1000.0)
@@ -557,7 +630,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                 "summary": "LLM triage disabled or unavailable; routed directly to human queue.",
             }
             span_id = f"sp_{uuid.uuid4().hex[:16]}"
-            with c.db_lock:
+            with c.db_lock, immediate_tx(c.conn):
                 c.conn.execute(
                     """
                     INSERT INTO agent_traces (
@@ -623,7 +696,7 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             chall_p = float(dec["challenger_prob"] or 0.0)
             pending_second = 1 if (
                 rank.get(req.new_action, 2) < rank.get(old_action, 2)
-                and (old_action == "reject" or chall_p >= 0.08)
+                and (old_action == "reject" or chall_p >= c.policy.tau_rev)
             ) else 0
             inherited_policy_rev = str(dec["policy_version"])
             override_id = f"ovr_{uuid.uuid4().hex[:16]}"
@@ -990,7 +1063,12 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             revocation_conn=c.conn,
             revocation_lock=c.db_lock,
         )
+        now_iso = datetime.now(UTC).isoformat()
         with c.db_lock:
+            tot_dec = int(c.conn.execute("SELECT COUNT(*) FROM decisions").fetchone()[0])
+            imm = int(
+                c.conn.execute("SELECT COUNT(*) FROM outcomes WHERE matured_at > ?", (now_iso,)).fetchone()[0]
+            )
             row = c.conn.execute(
                 """
                 SELECT
@@ -1001,7 +1079,9 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                     COALESCE(SUM(CASE WHEN o.true_label = 0 AND d.action = 'reject' THEN 1 ELSE 0 END), 0) AS false_positive_rejects
                 FROM outcomes o
                 JOIN decisions d ON d.decision_id = o.decision_id
-                """
+                WHERE o.matured_at <= ?
+                """,
+                (now_iso,),
             ).fetchone()
         n_m = int(row["n_matured"]) if row else 0
         n_f = int(row["n_fraud"]) if row else 0
@@ -1009,12 +1089,81 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         leak_loss = float(row["leaked_fraud_loss"]) if row else 0.0
         return {
             "n_matured": n_m,
+            "n_pending_immature": imm,
+            "total_decisions": tot_dec,
+            "maturity_coverage_rate": round(n_m / tot_dec, 6) if tot_dec > 0 else 0.0,
             "n_fraud": n_f,
             "realized_fraud_rate": round(n_f / n_m, 6) if n_m > 0 else None,
             "total_fraud_loss": round(tot_loss, 2),
             "leaked_fraud_loss_on_approve": round(leak_loss, 2),
             "false_positive_rejects": int(row["false_positive_rejects"]) if row else 0,
         }
+
+    @app.post("/v1/platform/kill-switch/reset")
+    def reset_kill_switch_override(request: Request, reason: str = "Manual reset to YAML baseline") -> dict[str, Any]:
+        """Clear persisted runtime kill-switch override (risk_officer only, audited)."""
+        c = get_ctx()
+        principal = authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        c.clear_runtime_override(actor=principal.subject, reason=reason)
+        mode, llm_enabled = c.read_kill_switch()
+        return {"ok": True, "kill_switch_mode": mode, "llm_triage_enabled": llm_enabled}
+
+    @app.post("/v1/manifest/evaluate")
+    def manifest_evaluate(
+        features: dict[str, Any],
+        request: Request,
+        idempotency_key_hdr: str | None = Header(default=None, alias="Idempotency-Key"),
+    ) -> dict[str, Any]:
+        """Evaluate via pluggable ArtifactManifest predictor WITH full JWT revocation, CSRF, redaction & immutable audit."""
+        c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        if c._manifest_predictor is None:
+            raise HTTPException(status_code=503, detail="MANIFEST_PREDICTOR_NOT_CONFIGURED")
+        t0 = time.perf_counter()
+        clean_raw, redacted_fields = redact_audit_payload(features)
+        res = c._manifest_predictor.predict_one(clean_raw)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 4)
+        idem_key = (idempotency_key_hdr or str(features.get("idempotency_key") or "")).strip() or f"mf_{uuid.uuid4().hex[:16]}"
+        feat_sha = compute_feature_sha256(clean_raw)
+        decision_id = f"dec_{uuid.uuid4().hex[:16]}"
+        trace_id = f"tr_{uuid.uuid4().hex[:16]}"
+        now_iso = datetime.now(UTC).isoformat()
+        prob_val = res.get("prob")
+        with c.db_lock, immediate_tx(c.conn):
+            c.conn.execute(
+                """
+                INSERT INTO decisions (
+                    decision_id, idempotency_key, request_month, features_json, feature_sha256,
+                    model_version, rule_version, policy_version, prompt_version,
+                    champion_score, champion_prob, challenger_prob, conformal_set, action,
+                    limit_multiplier, effective_limit, appeal_eligibility, priority_level,
+                    hard_rule_hits_json, shadow_rule_hits_json, reason_codes_json, kill_switch_mode,
+                    latency_ms, trace_id, amount_proxy, created_at
+                ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?, 1.0, ?, NULL, ?, '[]', '[]', ?, 'normal', ?, ?, NULL, ?)
+                """,
+                (
+                    decision_id, idem_key, json.dumps(clean_raw, sort_keys=True, default=str), feat_sha,
+                    str(res.get("model_version", "manifest")), f"rules-{res.get('dataset_id', 'generic')}",
+                    str(res.get("policy_version", "manifest-v1")), None,
+                    float(prob_val) if prob_val is not None else None,
+                    float(prob_val) if prob_val is not None else None,
+                    str(res.get("conformal_set", "{0,1}")), str(res.get("action", "manual_review")),
+                    res.get("effective_limit"), str(res.get("priority_level", "MANIFEST")),
+                    json.dumps(res.get("reason_codes") or [], ensure_ascii=True),
+                    latency_ms, trace_id, now_iso,
+                ),
+            )
+        return {**res, "decision_id": decision_id, "idempotency_key": idem_key, "redacted_fields": redacted_fields, "latency_ms": latency_ms}
 
     @app.post("/v1/platform/rules/evaluate-zen")
     def evaluate_rules_via_zen(features: dict[str, Any], request: Request) -> dict[str, Any]:
@@ -1051,35 +1200,18 @@ def create_manifest_app(
     artifact_manifest_path: str | pathlib.Path | None = None,
     dataset_id: str | None = None,
 ) -> FastAPI:
-    """App factory serving a cryptographically verified ArtifactManifest via decision_core.decide_single()."""
+    """Fail-closed factory attaching a verified ArtifactManifest predictor onto the FULL governed create_app()."""
     from riskguard.data.manifest import SchemaRegistry
     from riskguard.gateway.universal_serving import GenericManifestPredictor
 
     mpath_raw = str(artifact_manifest_path or os.environ.get("RISKGUARD_ARTIFACT_MANIFEST", "")).strip()
     ds_id = str(dataset_id or os.environ.get("RISKGUARD_DATASET_ID", "")).strip()
     if not mpath_raw or not ds_id:
-        return create_app()
+        raise RuntimeError("MISSING_MANIFEST_ENV: RISKGUARD_ARTIFACT_MANIFEST and RISKGUARD_DATASET_ID are required")
 
     mpath = pathlib.Path(mpath_raw)
     manifest = SchemaRegistry().get(ds_id)
     predictor = GenericManifestPredictor.load_from_dir(mpath.parent, expected_dataset_manifest=manifest)
-    manifest_app = FastAPI(title=f"RiskGuard v7.1 Manifest Serving ({ds_id})", version="7.1.0")
-    manifest_app.state.predictor = predictor
-
-    @manifest_app.get("/health")
-    def manifest_health() -> dict[str, Any]:
-        return {
-            "status": "ok",
-            "mode": "artifact_manifest",
-            "dataset_id": predictor.dataset_id,
-            "model_version": predictor.model_version,
-            "policy_version": predictor.policy_version,
-            "auth_required": is_auth_required(),
-        }
-
-    @manifest_app.post("/v1/manifest/evaluate")
-    def manifest_evaluate(features: dict[str, Any], request: Request) -> dict[str, Any]:
-        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER}))
-        return predictor.predict_one(features)
-
-    return manifest_app
+    ctx = load_default_context()
+    ctx._manifest_predictor = predictor
+    return create_app(ctx)

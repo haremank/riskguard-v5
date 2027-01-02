@@ -259,8 +259,9 @@ def run_universal_train_eval(
         "q1": round(mq.q1, 8),
     }
     state_json = json.dumps(state_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    state_sha = hashlib.sha256(state_json.encode("utf-8")).hexdigest()
-    (out_dir / "feature_state.json").write_text(state_json + "\n", encoding="utf-8")
+    state_path = out_dir / "feature_state.json"
+    state_path.write_bytes((state_json + "\n").encode("utf-8"))
+    state_sha = hashlib.sha256(state_path.read_bytes()).hexdigest()
 
     schema_sha = manifest.schema_sha256()
     art = ArtifactManifest(

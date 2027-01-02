@@ -202,11 +202,17 @@ def verify_triage_output_detailed(
 
     # 8) Asymmetric AIDA counter-evidence check when proposing to relax a high-risk decision
     aida_errs: list[str] = []
-    eff_high_risk_tau = (
-        float(high_risk_prob_threshold)
-        if high_risk_prob_threshold is not None and math.isfinite(float(high_risk_prob_threshold))
-        else _HIGH_RISK_PROB_THRESHOLD
-    )
+    if high_risk_prob_threshold is not None:
+        if (
+            isinstance(high_risk_prob_threshold, bool)
+            or not isinstance(high_risk_prob_threshold, (int, float))
+            or not math.isfinite(float(high_risk_prob_threshold))
+            or not (0.0 < float(high_risk_prob_threshold) <= 1.0)
+        ):
+            raise ValueError(f"INVALID_HIGH_RISK_PROB_THRESHOLD: {high_risk_prob_threshold!r}")
+        eff_high_risk_tau = float(high_risk_prob_threshold)
+    else:
+        eff_high_risk_tau = _HIGH_RISK_PROB_THRESHOLD
     if aida_required:
         if not isinstance(aida_result, dict):
             aida_errs.append("AIDA_MISSING: counter_evidence_check required when relaxing high-risk decision")
@@ -214,7 +220,7 @@ def verify_triage_output_detailed(
             aida_errs.append("AIDA_INCOMPLETE: counter_evidence_checked must be true")
         elif not isinstance(aida_result.get("risk_signals_reviewed"), list) or len(aida_result["risk_signals_reviewed"]) == 0:
             aida_errs.append("AIDA_EMPTY_SIGNALS")
-        elif aida_result.get("override_justified") is False and rec_action in ("approve", "step_up_cap"):
+        elif aida_result.get("override_justified") is not True and rec_action in ("approve", "step_up_cap"):
             aida_errs.append("AIDA_BLOCKED_UNJUSTIFIED_RELAXATION")
     elif (
         true_prob is not None
@@ -254,6 +260,7 @@ def verify_triage_output(
     aida_required: bool,
     aida_result: dict[str, Any] | None = None,
     mode: str = "adverse_action",
+    high_risk_prob_threshold: float | None = None,
 ) -> tuple[bool, list[str]]:
     """Verify agent triage JSON strictly; any single check failure returns (False, errors) for Fail-Closed fallback."""
     passed, errors, _ = verify_triage_output_detailed(
@@ -264,6 +271,7 @@ def verify_triage_output(
         aida_required=aida_required,
         aida_result=aida_result,
         mode=mode,
+        high_risk_prob_threshold=high_risk_prob_threshold,
     )
     return passed, errors
 

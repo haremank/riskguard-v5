@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS decisions (
     appeal_eligibility  TEXT,
     priority_level      TEXT,
     hard_rule_hits_json JSONB,
+    shadow_rule_hits_json JSONB,
     reason_codes_json   JSONB NOT NULL,
     kill_switch_mode    TEXT NOT NULL CHECK (kill_switch_mode IN ('normal', 'champion_only', 'rules_only')),
     latency_ms          DOUBLE PRECISION NOT NULL CHECK (latency_ms >= 0.0),
