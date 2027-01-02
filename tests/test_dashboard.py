@@ -52,7 +52,7 @@ def test_dashboard_security_headers_no_innerhtml_and_allowlist(tmp_path: pathlib
     client, _ = _build_client(tmp_path)
 
     r_html = client.get("/dashboard")
-    assert r_html.status_code == 200 and "RiskGuard v5.0-Final" in r_html.text
+    assert r_html.status_code == 200 and "RiskGuard v7.1" in r_html.text
     csp = r_html.headers.get("Content-Security-Policy", "")
     assert "script-src 'self'" in csp and "unsafe-inline" not in csp
     assert r_html.headers.get("X-Frame-Options") == "DENY"

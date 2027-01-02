@@ -33,9 +33,9 @@ def build_model_card(
     """Assemble machine-readable governance model_card.json strictly from real measured JSONs."""
     fp = m7_report["frozen_policy"]
     card = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "generated_at": datetime.now(UTC).isoformat(),
-        "system_name": "RiskGuard v5.0-Final",
+        "system_name": "RiskGuard v7.1.0",
         "governance_frameworks": [
             "FRB/OCC/FDIC SR 26-2 (2026-04-17, Revised Guidance on Model Risk Management, revising SR 11-7)",
             "NIST AI RMF 1.0",

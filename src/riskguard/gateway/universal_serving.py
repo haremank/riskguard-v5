@@ -11,6 +11,7 @@ import numpy as np
 
 from riskguard.data.adapter import sha256_file_hex, verify_artifact_manifest
 from riskguard.data.manifest import DatasetManifest
+from riskguard.gateway.decision_core import PolicyParams, decide_single
 from riskguard.modeling.mondrian_cp import mondrian_predict_set
 
 
@@ -37,6 +38,9 @@ class GenericManifestPredictor:
         q1: float,
         tau_review: float = 0.05,
         tau_reject: float = 0.20,
+        tau_step: float = 0.02,
+        policy_params: PolicyParams | None = None,
+        rule_config: dict[str, Any] | None = None,
     ) -> None:
         self.dataset_id = dataset_id
         self.model_version = model_version
@@ -51,6 +55,30 @@ class GenericManifestPredictor:
         self.q1 = q1
         self.tau_review = tau_review
         self.tau_reject = tau_reject
+        self.tau_step = tau_step
+        self.policy_params = policy_params or PolicyParams(
+            tau_rej=tau_reject,
+            tau_rev=tau_review,
+            tau_step=min(tau_step, tau_review),
+            q0=q0,
+            q1=q1,
+            model_version=model_version,
+            policy_version=policy_version,
+            cp_gray_zone_triggers_step_up=False,
+        )
+        self.rule_config = rule_config or {
+            "version": f"rules-{dataset_id}-default",
+            "rules": [
+                {
+                    "id": "RC_DEFAULT_PLACEHOLDER",
+                    "priority": 999,
+                    "enabled": False,
+                    "status": "approved",
+                    "action": "manual_review",
+                    "conditions": {},
+                }
+            ],
+        }
 
     @classmethod
     def load_from_dir(
@@ -78,6 +106,9 @@ class GenericManifestPredictor:
             raise ValueError("ARTIFACT_STATE_SHA_MISMATCH")
         state = json.loads(raw_state)
         booster = lgb.Booster(model_str=booster_path.read_text(encoding="utf-8"))
+        tau_rev = float(state.get("tau_review", 0.05))
+        tau_rej = float(state.get("tau_reject", 0.20))
+        tau_stp = float(state.get("tau_step", min(0.02, tau_rev)))
         return cls(
             dataset_id=art.dataset_id,
             model_version=art.model_version,
@@ -89,6 +120,9 @@ class GenericManifestPredictor:
             platt_b=float(state["platt_b"]),
             q0=float(state["q0"]),
             q1=float(state["q1"]),
+            tau_review=tau_rev,
+            tau_reject=tau_rej,
+            tau_step=tau_stp,
         )
 
     def predict_one(self, features: dict[str, Any]) -> dict[str, Any]:
@@ -108,29 +142,40 @@ class GenericManifestPredictor:
 
         z = float(self.booster.predict(row, raw_score=True)[0])
         if not math.isfinite(z):
+            res = decide_single(
+                features=features,
+                champion_prob=float("nan"),
+                challenger_prob=float("nan"),
+                rule_config=self.rule_config,
+                policy=self.policy_params,
+            )
             return {
                 "dataset_id": self.dataset_id,
                 "model_version": self.model_version,
+                "policy_version": self.policy_version,
                 "prob": None,
-                "conformal_set": "EMPTY",
-                "action": "manual_review",
+                "conformal_set": res.conformal_set,
+                "action": res.action,
                 "reason": "NON_FINITE_RAW_SCORE",
+                "reason_codes": res.reason_codes,
+                "priority_level": res.priority_level,
             }
         prob = _sigmoid(self.platt_a * z + self.platt_b)
-        cset = mondrian_predict_set(prob, self.q0, self.q1)
-        if cset == "EMPTY":
-            action = "manual_review"
-        elif prob >= self.tau_reject:
-            action = "reject"
-        elif prob >= self.tau_review:
-            action = "manual_review"
-        else:
-            action = "approve"
+        res = decide_single(
+            features=features,
+            champion_prob=prob,
+            challenger_prob=prob,
+            rule_config=self.rule_config,
+            policy=self.policy_params,
+        )
         return {
             "dataset_id": self.dataset_id,
             "model_version": self.model_version,
             "policy_version": self.policy_version,
             "prob": round(prob, 8),
-            "conformal_set": cset,
-            "action": action,
+            "conformal_set": mondrian_predict_set(prob, self.q0, self.q1),
+            "action": res.action,
+            "reason_codes": res.reason_codes,
+            "priority_level": res.priority_level,
+            "effective_limit": res.effective_limit,
         }

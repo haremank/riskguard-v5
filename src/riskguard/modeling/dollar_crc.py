@@ -30,7 +30,7 @@ def fit_dollar_crc_threshold(
     amt_cal: np.ndarray,
     *,
     budget_alpha: float = 0.10,
-    min_positives: int = 10,
+    min_positives: int = 50,
     n_grid: int = 400,
 ) -> DollarCRCResult:
     """Find largest auto-approve threshold tau whose finite-sample CRC fraud-dollar leakage <= budget_alpha."""
@@ -105,17 +105,30 @@ def evaluate_dollar_crc(
     dollar_leak_rate = (leaked_amt / tot_fraud_amt) if tot_fraud_amt > 0 else 0.0
     count_leak_rate = leaked_cnt / tot_pos
 
+    auto_approve_rate = float(np.mean(approved))
+    degenerate_all_reject = bool(res.budget_alpha > 0.0 and auto_approve_rate < 0.05)
+    if res.underpowered:
+        status = "UNDERPOWERED"
+    elif degenerate_all_reject:
+        status = "DEGENERATE_ALL_REJECT"
+    elif dollar_leak_rate <= res.budget_alpha:
+        status = "OK"
+    else:
+        status = "BUDGET_EXCEEDED"
+
     return {
         "tau_auto_approve": res.tau_auto_approve,
         "budget_alpha": res.budget_alpha,
-        "auto_approve_rate": round(float(np.mean(approved)), 6),
+        "auto_approve_rate": round(auto_approve_rate, 6),
         "good_auto_approve_rate": round(float(np.mean(approved[~pos])) if np.any(~pos) else 0.0, 6),
         "dollar_leakage_rate": round(dollar_leak_rate, 6),
         "dollar_blocked_pct": round((1.0 - dollar_leak_rate) * 100.0, 3),
         "count_leakage_rate": round(count_leak_rate, 6),
         "leaked_fraud_dollars": round(leaked_amt, 2),
         "total_fraud_dollars": round(tot_fraud_amt, 2),
-        "budget_satisfied": bool(dollar_leak_rate <= res.budget_alpha),
+        "degenerate_all_reject": degenerate_all_reject,
+        "budget_satisfied": bool((not degenerate_all_reject) and (not res.underpowered) and dollar_leak_rate <= res.budget_alpha),
+        "status": status,
         "underpowered": res.underpowered,
     }
 
@@ -190,8 +203,10 @@ def simulate_censored_delayed_aci(
                 err_w = min(1.0, m_pos / 5.0)
                 alpha_t = float(np.clip(alpha_t + gamma * err_w * (budget_alpha - obs_leak_share), 0.01, 0.40))
 
-        # 2) Fit current Dollar-CRC threshold from matured buffer only
-        crc = fit_dollar_crc_threshold(np.array(cal_y), np.array(cal_p), np.array(cal_amt), budget_alpha=alpha_t)
+        # 2) Fit current Dollar-CRC threshold from matured buffer only (min_positives=20 for rolling adaptation)
+        crc = fit_dollar_crc_threshold(
+            np.array(cal_y), np.array(cal_p), np.array(cal_amt), budget_alpha=alpha_t, min_positives=20
+        )
         s, e = int(edges[b]), int(edges[b + 1])
         yb, pb, ab = y[s:e], p[s:e], amt[s:e]
         approved = pb < crc.tau_auto_approve
@@ -217,12 +232,23 @@ def simulate_censored_delayed_aci(
             "n_pending_censored_queue": len(pending),
         })
 
+    overall_leak = tot_leaked / max(tot_fraud, 1e-6)
+    overall_auto = float(np.mean([h["auto_approve_rate"] for h in history])) if history else 0.0
+    degenerate_all_reject = bool(budget_alpha > 0.0 and overall_auto < 0.05)
+    if degenerate_all_reject:
+        status = "DEGENERATE_ALL_REJECT"
+    elif overall_leak <= budget_alpha:
+        status = "OK"
+    else:
+        status = "BUDGET_EXCEEDED"
     return {
         "budget_alpha": budget_alpha,
         "mean_lag_batches": mean_lag_batches,
-        "overall_dollar_leakage_rate": round(tot_leaked / max(tot_fraud, 1e-6), 6),
-        "overall_budget_satisfied": bool(tot_leaked / max(tot_fraud, 1e-6) <= budget_alpha),
-        "overall_auto_approve_rate": round(float(np.mean([h["auto_approve_rate"] for h in history])), 6) if history else 0.0,
+        "overall_dollar_leakage_rate": round(overall_leak, 6),
+        "overall_budget_satisfied": bool((not degenerate_all_reject) and overall_leak <= budget_alpha),
+        "degenerate_all_reject": degenerate_all_reject,
+        "status": status,
+        "overall_auto_approve_rate": round(overall_auto, 6),
         "censored_fraud_events_unobserved": censored_pos,
         "final_alpha_t": round(alpha_t, 5),
         "batches": history,

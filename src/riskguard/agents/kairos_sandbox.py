@@ -1,8 +1,8 @@
-"""Kairos-Lite Agentic Experiment Guardrail & Dual-Signal Agent Drift Monitor.
+"""Kairos-Lite Agentic Experiment Guardrail & Dual-Signal Agent Drift Monitor (Optional Reference Module).
 
-Inspired by `finic-ai/kairos` (coding-agent experiment loops) and the 2026-11 ACM
-Governance Control-Plane for Agentic AI in Regulated Financial Systems:
-- Enforces strict experiment budget & hard blind-split isolation (never touches M7/blind holdout).
+Inspired by `finic-ai/kairos` and the 2026-11 ACM Governance Control-Plane for Agentic AI:
+- Enforces experiment budget & metadata/ledger blind-split checks (note: process-level guardrail,
+  NOT OS-level container isolation; pass `blind_guard` to verify SHA-256 chain integrity around evals).
 - Logs every proposal & outcome through OTel `gen_ai.*` JSONL spans.
 - Never auto-deploys: promoted experiments stay `pending_human_approval`.
 - Monitors dual-signal drift: (1) agent confidence distribution PSI, (2) action-mix TV distance.
@@ -53,6 +53,7 @@ class KairosExperimentSandbox:
         baseline_pr_auc: float,
         baseline_roc_auc: float,
         otel_sink_path: pathlib.Path | None = None,
+        blind_guard: Any | None = None,
         max_experiments: int = 5,
         min_pr_gain: float = 0.002,
         max_roc_drop: float = 0.002,
@@ -63,6 +64,7 @@ class KairosExperimentSandbox:
         self.min_pr_gain = min_pr_gain
         self.max_roc_drop = max_roc_drop
         self.used_experiments = 0
+        self._blind_guard = blind_guard
         self._emitter = JsonlGenAISpanEmitter(otel_sink_path) if otel_sink_path else None
 
     def evaluate_proposal(
@@ -70,9 +72,11 @@ class KairosExperimentSandbox:
         proposal: AgentExperimentProposal,
         eval_fn: Callable[[AgentExperimentProposal], dict[str, float]],
     ) -> ExperimentVerdict:
-        # Defense-in-depth beyond self-declared bool: reject blind/M7/holdout keywords in metadata.
+        # Process-level guardrail: reject self-declared blind flags + suspicious metadata tokens.
         blob = f"{proposal.proposal_id} {proposal.hypothesis} {proposal.feature_or_rule_summary}".lower()
-        has_blind_token = any(tok in blob for tok in ("blind_holdout", "m7_blind", "m7_test", "blind_test"))
+        has_blind_token = any(
+            tok in blob for tok in ("blind_holdout", "m7_blind", "m7_test", "blind_test", "month 7", "month_7")
+        )
         if proposal.touches_blind_split or has_blind_token:
             return self._record(
                 proposal,
@@ -88,6 +92,7 @@ class KairosExperimentSandbox:
                 ),
             )
         self.used_experiments += 1
+        ledger_before = self._blind_guard.verify_chain() if self._blind_guard is not None else None
         try:
             metrics = eval_fn(proposal)
         except Exception as exc:  # noqa: BLE001 — record failed sandbox runs cleanly in OTel
@@ -95,6 +100,15 @@ class KairosExperimentSandbox:
                 proposal,
                 ExperimentVerdict(proposal.proposal_id, "rejected_no_gain", None, None, f"EVAL_ERROR:{type(exc).__name__}"),
             )
+        if self._blind_guard is not None:
+            ledger_after = self._blind_guard.verify_chain()
+            if ledger_after != ledger_before:
+                return self._record(
+                    proposal,
+                    ExperimentVerdict(
+                        proposal.proposal_id, "blocked_blind_lock", None, None, "BLIND_LEDGER_CHANGED_DURING_EVAL"
+                    ),
+                )
         pr = float(metrics.get("pr_auc", float("nan")))
         roc = float(metrics.get("roc_auc", float("nan")))
         if not (math.isfinite(pr) and math.isfinite(roc)):

@@ -48,6 +48,7 @@ def verify_triage_output_detailed(
     aida_required: bool,
     aida_result: dict[str, Any] | None = None,
     mode: str = "adverse_action",
+    high_risk_prob_threshold: float | None = None,
 ) -> tuple[bool, list[str], list[dict[str, Any]]]:
     """Verify agent triage JSON strictly and return structured per-rule check items for the UI.
 
@@ -201,6 +202,11 @@ def verify_triage_output_detailed(
 
     # 8) Asymmetric AIDA counter-evidence check when proposing to relax a high-risk decision
     aida_errs: list[str] = []
+    eff_high_risk_tau = (
+        float(high_risk_prob_threshold)
+        if high_risk_prob_threshold is not None and math.isfinite(float(high_risk_prob_threshold))
+        else _HIGH_RISK_PROB_THRESHOLD
+    )
     if aida_required:
         if not isinstance(aida_result, dict):
             aida_errs.append("AIDA_MISSING: counter_evidence_check required when relaxing high-risk decision")
@@ -212,7 +218,7 @@ def verify_triage_output_detailed(
             aida_errs.append("AIDA_BLOCKED_UNJUSTIFIED_RELAXATION")
     elif (
         true_prob is not None
-        and (not math.isfinite(float(true_prob)) or float(true_prob) >= _HIGH_RISK_PROB_THRESHOLD)
+        and (not math.isfinite(float(true_prob)) or float(true_prob) >= eff_high_risk_tau)
         and rec_action in ("approve", "step_up_cap")
     ):
         aida_errs.append("ASYMMETRIC_RELAXATION_WITHOUT_AIDA")

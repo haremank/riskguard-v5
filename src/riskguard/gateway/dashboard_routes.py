@@ -240,8 +240,17 @@ def create_dashboard_router() -> APIRouter:
         baf_var1 = _read_json_cached(rep / "baf_variant1_stress_m6.json")
         ieee_rep = _read_json_cached(rep / "ieee_cis_stage2_report.json")
         ieee_gpu = _read_json_cached(rep / "kaggle_ieee_t4x2" / "ieee_cis_gpu_ensemble_report.json")
+        v7_rep = _read_json_cached(rep / "v7_upgrades_benchmarks.json")
         live = _compute_live_runtime_stats(ctx)
+        from riskguard.gateway.auth import is_auth_required
+
+        with ctx.db_lock:
+            out_row = ctx.conn.execute("SELECT COUNT(*) AS c, COALESCE(SUM(true_label), 0) AS f FROM outcomes").fetchone()
         return {
+            "version": "7.1.0",
+            "auth_required": is_auth_required(),
+            "outcomes_summary": {"n_matured": int(out_row["c"]), "n_fraud": int(out_row["f"])},
+            "v7_upgrades_honesty": v7_rep,
             "kill_switch": {"mode": mode, "llm_triage_enabled": llm_enabled},
             "db_counts": live["db_counts"],
             "live_runtime_stats": live,

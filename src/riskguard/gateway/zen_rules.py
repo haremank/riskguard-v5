@@ -4,15 +4,16 @@ from __future__ import annotations
 import json
 import math
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 import zen
 
-from riskguard.gateway.rule_guards import validate_rule_config
+from riskguard.gateway.decision_core import _in_canary_bucket, _rule_expired
+from riskguard.gateway.rule_guards import topological_order_rules, validate_rule_config
 
 _FIELD_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CONTROL_CHAR_RE = re.compile(r"[\x00-\x1f\x7f]")
-_MAX_DEP_DEPTH = 16
 
 
 def _validate_field_name(col: str) -> str:
@@ -69,41 +70,40 @@ def _zen_expr_for_condition(key: str, expected: Any) -> str:
 def _topo_order_and_check_deps(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Topologically order rules by depends_on, enforce max depth <=16, and verify enabled deps."""
     by_id = {str(r["id"]): r for r in rules}
-    depth_memo: dict[str, int] = {}
-
-    def calc_depth(rid: str, stack: set[str]) -> int:
-        if rid in depth_memo:
-            return depth_memo[rid]
-        if rid in stack:
-            raise ValueError(f"RULE_DEPENDENCY_CYCLE: {rid}")
-        stack.add(rid)
-        deps = [str(d) for d in (by_id[rid].get("depends_on") or [])]
-        d = 0 if not deps else 1 + max(calc_depth(dep, stack) for dep in deps)
-        stack.remove(rid)
-        if d > _MAX_DEP_DEPTH:
-            raise ValueError(f"RULE_DEPENDENCY_DEPTH_EXCEEDED: {rid} depth={d} > {_MAX_DEP_DEPTH}")
-        depth_memo[rid] = d
-        return d
-
+    ordered = topological_order_rules(rules)
     for rid, r in by_id.items():
-        calc_depth(rid, set())
         if r.get("enabled", False) and r.get("status") == "approved":
             for dep in (r.get("depends_on") or []):
                 dep_r = by_id.get(str(dep))
                 if dep_r is None or not dep_r.get("enabled", False) or dep_r.get("status") != "approved":
                     raise ValueError(f"RULE_DEPENDENCY_NOT_ENABLED: {rid} depends on inactive rule {dep}")
+    return ordered
 
-    return sorted(rules, key=lambda r: (depth_memo[str(r["id"])], int(r["priority"])))
 
+def compile_rules_to_jdm(
+    rule_config: dict[str, Any],
+    *,
+    include_shadow: bool = False,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Convert validated RiskGuard YAML rules into a GoRules JDM decision graph.
 
-def compile_rules_to_jdm(rule_config: dict[str, Any]) -> dict[str, Any]:
-    """Convert validated RiskGuard YAML rules into a GoRules JDM decision graph."""
+    Filters out `shadow` rules (unless `include_shadow=True`) and expired `expires_at` rules
+    at compile time to eliminate semantic drift against `decision_core.evaluate_hard_rules`.
+    Runtime `canary` bucketing and `depends_on` hit-gating are enforced by `ZenRuleEngineAdapter.evaluate`.
+    """
     _validate_no_nested_nonfinite(rule_config)
     ordered = validate_rule_config(rule_config)
     ordered = _topo_order_and_check_deps(ordered)
+    ts_now = now_utc if now_utc is not None else datetime.now(UTC)
     dt_rules: list[dict[str, Any]] = []
     for r in ordered:
         if not r.get("enabled", False) or r.get("status") != "approved":
+            continue
+        if _rule_expired(r, ts_now):
+            continue
+        mode = str(r.get("mode") or "enforce").strip().lower()
+        if mode == "shadow" and not include_shadow:
             continue
         conds = r.get("conditions") or {}
         if not conds or any(v is None for v in conds.values()):
@@ -160,17 +160,59 @@ def _sanitize_context(features: dict[str, Any]) -> dict[str, Any]:
 
 
 class ZenRuleEngineAdapter:
-    """Evaluate compiled JDM rules via Rust-backed GoRules ZenEngine (MIT)."""
+    """Evaluate compiled JDM rules via Rust-backed GoRules ZenEngine (MIT) with full decision_core parity."""
 
-    def __init__(self, rule_config: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        rule_config: dict[str, Any],
+        *,
+        include_shadow: bool = False,
+        now_utc: datetime | None = None,
+    ) -> None:
         self.rule_config = rule_config
-        self.jdm = compile_rules_to_jdm(rule_config)
+        self.include_shadow = include_shadow
+        ordered = topological_order_rules(validate_rule_config(rule_config))
+        self._rules_meta: dict[str, dict[str, Any]] = {str(r["id"]): r for r in ordered}
+        self._topo_ids: list[str] = [str(r["id"]) for r in ordered]
+        self.jdm = compile_rules_to_jdm(rule_config, include_shadow=include_shadow, now_utc=now_utc)
         self._engine = zen.ZenEngine()
         self._decision = self._engine.create_decision(json.dumps(self.jdm))
 
-    def evaluate(self, features: dict[str, Any]) -> list[dict[str, Any]]:
+    def evaluate(
+        self,
+        features: dict[str, Any],
+        *,
+        now_utc: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Evaluate JDM decision table and apply runtime TTL, canary, shadow & depends_on parity guards."""
         res = self._decision.evaluate(_sanitize_context(features))
         raw = res.get("result")
-        if isinstance(raw, list):
-            return [item for item in raw if isinstance(item, dict) and item.get("hit") is True]
-        return []
+        raw_hits = [item for item in raw if isinstance(item, dict) and item.get("hit") is True] if isinstance(raw, list) else []
+        hit_by_id = {str(item.get("rule_id")): item for item in raw_hits}
+        ts_now = now_utc if now_utc is not None else datetime.now(UTC)
+
+        final_hits: list[dict[str, Any]] = []
+        enforced_matched: set[str] = set()
+        for rid in self._topo_ids:
+            item = hit_by_id.get(rid)
+            if item is None:
+                continue
+            meta = self._rules_meta[rid]
+            if _rule_expired(meta, ts_now):
+                continue
+            mode = str(meta.get("mode") or "enforce").strip().lower()
+            if mode == "shadow" and not self.include_shadow:
+                continue
+            if mode == "canary":
+                pct = float(meta.get("traffic_pct", 10.0))
+                if not _in_canary_bucket(rid, features, pct):
+                    continue
+            deps = [str(d) for d in (meta.get("depends_on") or [])]
+            if deps and not all(d in enforced_matched for d in deps):
+                continue
+            out = dict(item)
+            out["mode"] = mode
+            final_hits.append(out)
+            if mode != "shadow":
+                enforced_matched.add(rid)
+        return final_hits

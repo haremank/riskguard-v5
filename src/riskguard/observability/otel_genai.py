@@ -1,6 +1,6 @@
 """Lightweight OpenTelemetry GenAI semantic-convention (`gen_ai.*`) JSONL span emitter.
 
-No collector, ClickHouse, Grafana, or Jaeger daemon required on single-host deployments.
+No external collector, OLAP store, Grafana, or Jaeger daemon required on single-host deployments.
 Writes strictly redacted metadata (never raw PII, secrets, or prompts) to an append-only JSONL sink.
 """
 from __future__ import annotations

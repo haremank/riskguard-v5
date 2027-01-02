@@ -1,6 +1,6 @@
-# Risk Committee 上线评审备忘录（`RiskGuard v5.0-Final` — 已由 `M7` 真实 JSON 完整回填）
+# Risk Committee 上线评审备忘录（`RiskGuard v7.1` · 锁定基线 `M7` 历史原件）
 
-- **项目**：`RiskGuard v5.0-Final`（银行开户反欺诈策略决策与可审计复核原型）
+- **项目**：`RiskGuard v7.1.0`（共形敞口控制与零泄露风控治理底座；本表 `M7` 数据保持历史单次盲测冻结原件不变）
 - **治理参考框架**：美联储/OCC/FDIC **`SR 26-2`（2026-04-17 发布，修订自 `SR 11-7`）** & **NIST AI RMF 1.0**
 - **评审日期 / `M7` 单次盲测时间戳**：`2026-12-31T16:03:33.505651+00:00`（单次运行锁已生效，无二次回看调参）
 - **版本指纹**：`model=riskguard-v5-no_age` ｜ `policy=policy-m6-v1` ｜ `rules=rules-v1.1` ｜ `prompt_at_m7_lock=prompt-triage-v1` ｜ `active_prompt=prompt-triage-v2`
@@ -46,7 +46,7 @@
   - 剔除 `customer_age` 后，`M7` 5% FPR 下 `FPR_Ratio` 由 **`3.1991`（Challenger `with_age`）降至 `2.3250`（`no_age`，降幅 `-27.3%`）**；Champion 由 `3.0864` 降至 `2.4209`；实际运行策略（`rev+rej`）为 **`2.7544`**。
   - **关键合规结论**：仅剔除显式 `customer_age` 列**未能压到 `≤ 1.25` 门限**（主因 BAF 中 `50+` 基线欺诈率为 `<50` 的 `3.04×` 及代理特征相关）。当前状态触发 **P2 公平性预警**，须在上线前经风险委员会签批分群阈值后处理或人工复核豁免策略。
 - **敏感社会经济特征**：`income`、`employment_status`（及派生 `limit_to_income_proxy`）已从全部 Adverse Action Notice / TreeSHAP Top-3 拒因中硬剔除。
-- **双环 Agent 治理实测（本地 `openai-compatible-endpoint` → `wb/deepseek-v4.1-flash`，`temperature=0`）**：
+- **双环 Agent 治理实测（本地 OpenAI-compatible 端点 → `wb/deepseek-v4.1-flash`，`temperature=0`）**：
   - `prompt-triage-v1`（基线）：40 次真实调用实测 `pass@1=0.80 / pass^3=0.80 / E3=0.80`（`tokens=26,332/15,563, P50=2.29s, P95=3.52s`），`verifier.py` 真实拦下 5 次违规（4 次自造枚举 + 1 次 `income` 泄露）并安全降级 `fallback=1`。
   - **`prompt-triage-v2`（闭环收紧：显式闭环枚举 + 特征/条款白名单 + 禁词清单 + 1-shot 结构示例）**：40 次真实复测 **`pass@1=1.00 / pass^3=1.00 / E3=1.00`（`20/20`）**（`tokens=44,225/9,282`, `P50=1.69s / P95=2.67s`, 红队 `10/10`, AIDA 逆高危放行拦截 `True`），**已恢复 `≥95%` 门限**。
   - `M5→M6` 产出候选规则（`expression_sha256: 566d9bc0...`；`v1` ID `CAND_2737EA47` / `v2` 最新 ID `CAND_ACFD9A9C`，`M5 FN=501`, `M6 ΔRecall=+33.38%`, `M6 ΔFPR=+26.52%`, 强制留置 `pending_human_approval`）。

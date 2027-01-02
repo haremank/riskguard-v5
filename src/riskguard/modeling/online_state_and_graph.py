@@ -5,11 +5,12 @@ and avoids GNN neighbor explosion via bounded degree caps (`max_degree`).
 """
 from __future__ import annotations
 
+import bisect
 import math
 import pathlib
 import sqlite3
 import threading
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -33,44 +34,75 @@ class OnlineVelocityStore(Protocol):
 
 
 class InMemoryVelocityStore:
-    """Thread-safe O(1)-amortized sliding window store matching offline causal deques 1:1."""
+    """Thread-safe bounded sliding window store with LRU entity eviction & out-of-order safety."""
 
-    def __init__(self, *, max_events_per_entity: int = 2000) -> None:
+    def __init__(
+        self,
+        *,
+        max_events_per_entity: int = 2000,
+        max_entities: int = 50_000,
+    ) -> None:
         self._lock = threading.Lock()
         self._max_events = max_events_per_entity
-        self._events: dict[str, deque[tuple[float, float]]] = {}
+        self._max_entities = max(1, max_entities)
+        self._events: OrderedDict[str, deque[tuple[float, float]]] = OrderedDict()
 
     def observe(self, entity_key: str, ts_sec: float, amount: float) -> VelocitySnapshot:
         if not entity_key or not math.isfinite(ts_sec):
             return VelocitySnapshot(0, 0, 0, None, None)
+        safe_amt = amount if math.isfinite(amount) else float("nan")
         with self._lock:
             dq = self._events.get(entity_key)
             if dq is None:
+                if len(self._events) >= self._max_entities:
+                    self._events.popitem(last=False)
                 dq = deque(maxlen=self._max_events)
                 self._events[entity_key] = dq
-            while dq and dq[0][0] < ts_sec - 604800.0:
+            else:
+                self._events.move_to_end(entity_key)
+
+            # Anchor window pruning on max(latest_seen, ts_sec) so late/out-of-order arrivals never wipe valid events.
+            horizon_ts = max(ts_sec, dq[-1][0]) if dq else ts_sec
+            while dq and dq[0][0] < horizon_ts - 604800.0:
                 dq.popleft()
 
-            c1 = sum(1 for t, _ in dq if t >= ts_sec - 3600.0)
-            c24 = sum(1 for t, _ in dq if t >= ts_sec - 86400.0)
-            c7 = len(dq)
-            if dq:
-                last_t, last_a = dq[-1]
-                ts_last = ts_sec - last_t
+            # Compute snapshot strictly against events at or before `ts_sec` (causal, non-negative delta).
+            prior = [(t, a) for t, a in dq if t <= ts_sec and t >= ts_sec - 604800.0]
+            c1 = sum(1 for t, _ in prior if t >= ts_sec - 3600.0)
+            c24 = sum(1 for t, _ in prior if t >= ts_sec - 86400.0)
+            c7 = len(prior)
+            if prior:
+                last_t, last_a = prior[-1]
+                ts_last = max(0.0, ts_sec - last_t)
                 diff = (amount - last_a) if (math.isfinite(amount) and math.isfinite(last_a)) else None
             else:
                 ts_last, diff = None, None
-            dq.append((ts_sec, amount if math.isfinite(amount) else float("nan")))
+
+            # Keep deque sorted by timestamp (O(1) fast path for in-order events).
+            if not dq or ts_sec >= dq[-1][0]:
+                dq.append((ts_sec, safe_amt))
+            else:
+                items = list(dq)
+                times = [t for t, _ in items]
+                idx = bisect.bisect_right(times, ts_sec)
+                items.insert(idx, (ts_sec, safe_amt))
+                dq.clear()
+                dq.extend(items[-self._max_events:])
             return VelocitySnapshot(c1, c24, c7, ts_last, diff)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._events)
 
 
 class SqliteVelocityStore:
-    """Durable restart-safe SQLite WAL backing for OnlineVelocityStore."""
+    """Durable restart-safe SQLite WAL backing for OnlineVelocityStore (atomic BEGIN IMMEDIATE)."""
 
     def __init__(self, db_path: str | pathlib.Path) -> None:
         self._lock = threading.Lock()
-        self._conn = sqlite3.connect(str(db_path), check_same_thread=False, isolation_level=None)
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False, isolation_level=None, timeout=5.0)
         self._conn.execute("PRAGMA journal_mode=WAL;")
+        self._conn.execute("PRAGMA busy_timeout=5000;")
         self._conn.execute(
             """
             CREATE TABLE IF NOT EXISTS entity_velocity_events (
@@ -88,29 +120,40 @@ class SqliteVelocityStore:
         if not entity_key or not math.isfinite(ts_sec):
             return VelocitySnapshot(0, 0, 0, None, None)
         with self._lock:
-            self._conn.execute(
-                "DELETE FROM entity_velocity_events WHERE entity_key = ? AND ts_sec < ?",
-                (entity_key, ts_sec - 604800.0),
-            )
-            rows = self._conn.execute(
-                "SELECT ts_sec, amount FROM entity_velocity_events WHERE entity_key = ? ORDER BY ts_sec ASC",
-                (entity_key,),
-            ).fetchall()
-            c1 = sum(1 for t, _ in rows if t >= ts_sec - 3600.0)
-            c24 = sum(1 for t, _ in rows if t >= ts_sec - 86400.0)
-            c7 = len(rows)
-            if rows:
-                last_t, last_a = rows[-1]
-                ts_last = ts_sec - float(last_t)
-                diff = (amount - float(last_a)) if (last_a is not None and math.isfinite(amount)) else None
-            else:
-                ts_last, diff = None, None
-            safe_amt = amount if math.isfinite(amount) else None
-            self._conn.execute(
-                "INSERT INTO entity_velocity_events (entity_key, ts_sec, amount) VALUES (?, ?, ?)",
-                (entity_key, float(ts_sec), safe_amt),
-            )
-            return VelocitySnapshot(c1, c24, c7, ts_last, diff)
+            self._conn.execute("BEGIN IMMEDIATE;")
+            try:
+                max_row = self._conn.execute(
+                    "SELECT MAX(ts_sec) FROM entity_velocity_events WHERE entity_key = ?",
+                    (entity_key,),
+                ).fetchone()
+                horizon_ts = max(ts_sec, float(max_row[0])) if (max_row and max_row[0] is not None) else ts_sec
+                self._conn.execute(
+                    "DELETE FROM entity_velocity_events WHERE entity_key = ? AND ts_sec < ?",
+                    (entity_key, horizon_ts - 604800.0),
+                )
+                rows = self._conn.execute(
+                    "SELECT ts_sec, amount FROM entity_velocity_events WHERE entity_key = ? AND ts_sec <= ? AND ts_sec >= ? ORDER BY ts_sec ASC",
+                    (entity_key, ts_sec, ts_sec - 604800.0),
+                ).fetchall()
+                c1 = sum(1 for t, _ in rows if t >= ts_sec - 3600.0)
+                c24 = sum(1 for t, _ in rows if t >= ts_sec - 86400.0)
+                c7 = len(rows)
+                if rows:
+                    last_t, last_a = rows[-1]
+                    ts_last = max(0.0, ts_sec - float(last_t))
+                    diff = (amount - float(last_a)) if (last_a is not None and math.isfinite(amount)) else None
+                else:
+                    ts_last, diff = None, None
+                safe_amt = amount if math.isfinite(amount) else None
+                self._conn.execute(
+                    "INSERT INTO entity_velocity_events (entity_key, ts_sec, amount) VALUES (?, ?, ?)",
+                    (entity_key, float(ts_sec), safe_amt),
+                )
+                self._conn.execute("COMMIT;")
+                return VelocitySnapshot(c1, c24, c7, ts_last, diff)
+            except BaseException:
+                self._conn.execute("ROLLBACK;")
+                raise
 
     def close(self) -> None:
         with self._lock:

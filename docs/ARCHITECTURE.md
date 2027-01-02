@@ -1,4 +1,4 @@
-# ARCHITECTURE.md — RiskGuard v5.0-Final
+# ARCHITECTURE.md — RiskGuard (`v7.1.0`)
 
 标签：`[DET]` 确定性纯代码 ｜ `[ML]` 统计/树模型 ｜ `[LLM]` 有界受控模型 ｜ `[HITL]` 强制人工门
 

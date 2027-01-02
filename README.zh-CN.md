@@ -1,0 +1,68 @@
+# RiskGuard（`v7.1.0` 中文版）
+
+**开源共形敞口控制与零泄露风控治理底座** —— 面向反欺诈、信用评分与持牌机构模型风险管理（`SR 26-2` / `NIST AI RMF 1.0`）。
+
+[English README](README.md) · [案例长文：为什么我们把 LLM 砍出了反欺诈热路径](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) · [失败案例库](docs/FAILURE_GALLERY.md) · [CLI 手册](docs/USAGE_AND_CLI_GUIDE.md) · [MIT 协议](LICENSE)
+
+---
+
+## 60 秒零数据一键体验
+
+```bash
+git clone https://github.com/haremank/riskguard-v5.git
+cd riskguard-v5
+uv venv --python 3.12 .venv
+.venv/bin/pip install -e ".[dev]"   # Windows: .venv\Scripts\pip install -e ".[dev]"
+
+# 自动生成脱敏合成流 -> 零泄露切分 -> Mondrian CP -> Dollar-CRC/Delayed-ACI -> Zen 规则一致性 -> Shadow P&L
+riskguard demo --out-dir ./demo_out
+
+# 对任意打分 CSV/Parquet 输出 CRO 级财务损益回放报告
+riskguard shadow-pnl --data ./scored.parquet --out-dir ./pnl_out
+```
+
+---
+
+## 突出点与竞品定位（诚实对比）
+
+- **GoRules Zen / Marble / Osprey**：强在规则可视化与实时流式速度聚合，但不自带零泄露盲测锁、校准概率或金额预算共形风险控制。
+- **Stripe Radar / Sardine / Alloy**：强在跨商户联盟黑名单、设备指纹、KYC 连接器与托管 SLA，缺白盒可控与私有化审计灵活性。
+- **MAPIE / NannyML / Evidently**：专注离线共形分位或事后漂移监测，不覆盖金融拒付的右删失延迟反馈和 `DENY_OVERRIDES` 决策网关。
+- **RiskGuard (`v7.1.0`)**：补上模型和生产治理之间最关键的那一层——**哈希链防偷看锁 + 右删失金额预算控制（`Dollar-CRC` / `Delayed-ACI`）+ 0-LLM 亚毫秒确定性热路径 + 不可变审计与延迟标签回流 + 公开负结果纪律**。
+
+> **何时不该选 RiskGuard**：小团队且急需开箱即用设备指纹、联防黑名单和拒付包赔时，直接采购 `Stripe Radar / Sardine / Alloy` 总成本更低。
+
+---
+
+## `v7.1.0` 关键升级与真实基准
+
+1. **规则引擎双路径彻底对齐**：[zen_rules.py](src/riskguard/gateway/zen_rules.py) 与 [decision_core.py](src/riskguard/gateway/decision_core.py) 共享拓扑排序、`expires_at` TTL（非法 TTL Fail-Closed）、`canary` 路由键缺失 Fail-Closed 与 `shadow` 隔离；差分测试逐笔校验 0 不一致。
+2. **诚实口径防自嗨**：`Dollar-CRC` 默认 `min_positives=50`，自动标注 `UNDERPOWERED` / `DEGENERATE_ALL_REJECT`（杜绝 `0%` 放行还标 `budget_satisfied=true`）；`WeightedMondrianCP` 暴露 `raw_ess_warning`（`M7` 原始 `ESS=0.0148`）。
+3. **企业试点闭环**：`riskguard serve --artifact-manifest` 真接线走 `decision_core.decide_single()`；`configs/rules_active.json` 指针统一生效；新增 `POST /v1/risk/outcomes` 不可变延迟标签回流表、`gateway_runtime_state` 持久化熔断态与 `riskguard shadow-pnl` 财务回放器。
+4. **实盘结果（零偷看、含局限）**：
+   - **BAF `M7`（`96,843`）**：Challenger `ROC=0.8897 / PR=0.2020`，Mondrian `Y=1` 覆盖 `87.40%` vs Marginal `0.00%`；诚实亮红灯 `FPR_Ratio=2.325`、`Domain AUROC=0.9818`、`policy-m6-v2` 标 `policy_constraint_violated=true`。
+   - **IEEE-CIS `OOT M5`（`590,540`）**：`v6.2` 三模 `PR=0.5145`，`v7.0` 单模 `ROC=0.8952 / PR=0.5076`；`Censored Delayed-ACI (α=0.15)` 自动放行 `68.05%` 且真实金额漏损 `11.98% <= 15%`。
+   - **ULB（`284,807`）**：修复校准坍缩（`platt_a: 3e-6 → 0.9839`），`ROC=0.9649 / PR=0.4965`；`α=0.10` 小样本诚实标 `UNDERPOWERED` / `DEGENERATE_ALL_REJECT`。
+   - **GMSC（`150,000`）**：无时间轴诚实降级 `cross_sectional_iid_only` / `Gini Stability=NOT_APPLICABLE`。
+   - **Live-LLM 双臂 A/B（`M7`, 45 次真实调用）**：原始 LLM Skeptic `TP=0, FP=33, Recall=0%, FPR=71.7%`、`p95=1.53s` → 决策热路径严守 `0-LLM`。
+
+---
+
+## 保留的参考扩展模块（非主核心、零副作用）
+
+本着「有帮助、无副作用即可保留、不抢主叙事焦点」原则，以下模块保留在仓内并明确标注边界：
+
+- `src/riskguard/domains/{origination,collections,content_safety}/`：授信瀑布流、催收 `FDCPA/Reg F` 保护与内容安全预筛参考模式（需接真实数据源/持久化账本；UGC 生产推荐 `Osprey` + Meta `Open Media Match`）。
+- `src/riskguard/agents/kairos_sandbox.py`：进程级实验预算与 `BlindLockGuard` 账本校验封装（非容器级隔离）。
+- `src/riskguard/modeling/online_state_and_graph.py`：已修复 LRU 淘汰与乱序时间戳的 `InMemoryVelocityStore`、原子事务 `SqliteVelocityStore` 与训练期有界 `1-hop` 图特征。
+
+## 验证命令与协议
+
+```bash
+ruff check src tests scripts
+python scripts/check_doc_script_sync.py
+python scripts/publish_audit.py .
+pytest -q
+```
+
+采用 [MIT 协议](LICENSE)；公开导出仓不含原始数据集、`.db` 或任何凭据。

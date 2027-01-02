@@ -96,6 +96,30 @@ def validate_rule_config(rule_config: dict[str, Any]) -> list[dict[str, Any]]:
     return sorted(rules, key=lambda item: int(item["priority"]))
 
 
+def topological_order_rules(rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Order already-validated rules so every dependency precedes its dependents (tie-break by priority)."""
+    by_id = {str(r["id"]): r for r in rules}
+    depth_memo: dict[str, int] = {}
+
+    def calc_depth(rid: str, stack: set[str]) -> int:
+        if rid in depth_memo:
+            return depth_memo[rid]
+        if rid in stack:
+            raise ValueError(f"RULE_DEPENDENCY_CYCLE: {rid}")
+        stack.add(rid)
+        deps = [str(d) for d in (by_id[rid].get("depends_on") or [])]
+        d = 0 if not deps else 1 + max(calc_depth(dep, stack) for dep in deps)
+        stack.remove(rid)
+        if d > 16:
+            raise ValueError(f"RULE_DEPENDENCY_DEPTH_EXCEEDED: {rid} depth={d} > 16")
+        depth_memo[rid] = d
+        return d
+
+    for rid in by_id:
+        calc_depth(rid, set())
+    return sorted(rules, key=lambda r: (depth_memo[str(r["id"])], int(r["priority"])))
+
+
 def _redact_recursive(obj: Any, key: bytes, redacted: set[str], seen: set[int], depth: int) -> Any:
     if depth > _MAX_REDACT_DEPTH:
         return "[REDACTED_MAX_DEPTH]"

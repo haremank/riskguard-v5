@@ -1,4 +1,4 @@
--- RiskGuard v5.0-Final SQLite 4-table immutable audit & governance schema
+-- RiskGuard v7.1 immutable audit, delayed-outcome feedback & governance schema
 -- Always open connections with: PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;
 
 CREATE TABLE IF NOT EXISTS decisions (
@@ -215,3 +215,35 @@ CREATE TABLE IF NOT EXISTS case_claims (
 );
 
 CREATE INDEX IF NOT EXISTS idx_case_claims_lease ON case_claims(lease_expires_at);
+
+-- v7.1 C-tier pilot loop: delayed outcome feedback (chargeback/default) + persisted kill-switch state
+CREATE TABLE IF NOT EXISTS outcomes (
+    outcome_id         TEXT PRIMARY KEY,
+    decision_id        TEXT UNIQUE NOT NULL REFERENCES decisions(decision_id),
+    true_label         INTEGER NOT NULL CHECK (true_label IN (0, 1)),
+    loss_amount        REAL NOT NULL DEFAULT 0.0 CHECK (loss_amount >= 0.0),
+    label_source       TEXT NOT NULL,
+    observed_at        TEXT NOT NULL,
+    matured_at         TEXT NOT NULL,
+    created_at         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_outcomes_matured ON outcomes(matured_at);
+
+CREATE TRIGGER IF NOT EXISTS trg_outcomes_immutable_upd
+BEFORE UPDATE ON outcomes
+BEGIN
+    SELECT RAISE(ABORT, 'IMMUTABLE_VIOLATION: outcomes cannot be updated');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_outcomes_immutable_del
+BEFORE DELETE ON outcomes
+BEGIN
+    SELECT RAISE(ABORT, 'IMMUTABLE_VIOLATION: outcomes cannot be deleted');
+END;
+
+CREATE TABLE IF NOT EXISTS gateway_runtime_state (
+    state_key          TEXT PRIMARY KEY,
+    state_value        TEXT NOT NULL,
+    updated_at         TEXT NOT NULL
+);

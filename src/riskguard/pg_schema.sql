@@ -196,3 +196,27 @@ $$ LANGUAGE plpgsql;
 DROP TRIGGER IF EXISTS trg_pg_rule_refusal_no_reinsert ON rule_candidates;
 CREATE TRIGGER trg_pg_rule_refusal_no_reinsert
 BEFORE INSERT ON rule_candidates FOR EACH ROW EXECUTE FUNCTION block_rejected_rule_reinsert();
+
+-- v7.1 C-tier pilot loop: delayed outcome feedback + persisted kill-switch state
+CREATE TABLE IF NOT EXISTS outcomes (
+    outcome_id          TEXT PRIMARY KEY,
+    decision_id         TEXT UNIQUE NOT NULL REFERENCES decisions(decision_id),
+    true_label          SMALLINT NOT NULL CHECK (true_label IN (0, 1)),
+    loss_amount         DOUBLE PRECISION NOT NULL DEFAULT 0.0 CHECK (loss_amount >= 0.0),
+    label_source        TEXT NOT NULL,
+    observed_at         TIMESTAMPTZ NOT NULL,
+    matured_at          TIMESTAMPTZ NOT NULL,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pg_outcomes_matured ON outcomes(matured_at DESC);
+
+DROP TRIGGER IF EXISTS trg_pg_outcomes_immutable ON outcomes;
+CREATE TRIGGER trg_pg_outcomes_immutable
+BEFORE UPDATE OR DELETE ON outcomes FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+
+CREATE TABLE IF NOT EXISTS gateway_runtime_state (
+    state_key           TEXT PRIMARY KEY,
+    state_value         TEXT NOT NULL,
+    updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

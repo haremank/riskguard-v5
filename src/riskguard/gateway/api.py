@@ -88,6 +88,35 @@ class RuleDecisionRequest(BaseModel):
     approval_nonce: str | None = Field(default=None, min_length=8, max_length=128)
 
 
+class OutcomeRequest(BaseModel):
+    """Delayed ground-truth outcome feedback (chargeback / default / analyst confirmation)."""
+
+    decision_id: str = Field(min_length=1, max_length=128)
+    true_label: int = Field(ge=0, le=1)
+    loss_amount: float = Field(default=0.0, ge=0.0)
+    label_source: str = Field(default="chargeback_feed", min_length=2, max_length=64)
+    observed_at: str | None = None
+    matured_at: str | None = None
+
+
+def resolve_active_rules_path(default_path: pathlib.Path | None = None) -> pathlib.Path:
+    """Resolve active rules YAML via atomic `configs/rules_active.json` pointer when present."""
+    fallback = default_path or (REPO_ROOT / "configs" / "hard_rules_v1.yaml")
+    pointer = REPO_ROOT / "configs" / "rules_active.json"
+    if not pointer.exists():
+        return fallback
+    try:
+        data = json.loads(pointer.read_text(encoding="utf-8"))
+        cand = pathlib.Path(str(data.get("active_rules_path", "")))
+        if not cand.is_absolute():
+            cand = REPO_ROOT / cand
+        if cand.exists():
+            return cand
+    except (OSError, ValueError, json.JSONDecodeError):
+        return fallback
+    return fallback
+
+
 class GatewayContext:
     """Holds loaded models, rule YAML path, kill-switch YAML path, frozen policy, and audit DB."""
 
@@ -117,6 +146,39 @@ class GatewayContext:
         self._cfg_lock = threading.RLock()
         self._runtime_override_mode: KillSwitchMode | None = None
         self._runtime_override_llm: bool | None = None
+        self._load_persisted_runtime_state()
+
+    def _load_persisted_runtime_state(self) -> None:
+        with self.db_lock:
+            rows = self.conn.execute(
+                "SELECT state_key, state_value FROM gateway_runtime_state"
+            ).fetchall()
+        for r in rows:
+            k, v = str(r["state_key"]), str(r["state_value"])
+            if k == "kill_switch_mode" and v in ("normal", "champion_only", "rules_only"):
+                self._runtime_override_mode = v  # type: ignore[assignment]
+            elif k == "llm_triage_enabled":
+                self._runtime_override_llm = v.lower() == "true"
+
+    def persist_runtime_override(self, mode: KillSwitchMode, llm_enabled: bool) -> None:
+        now_iso = datetime.now(UTC).isoformat()
+        with self.db_lock, immediate_tx(self.conn):
+            for k, v in (
+                ("kill_switch_mode", str(mode)),
+                ("llm_triage_enabled", "true" if llm_enabled else "false"),
+            ):
+                self.conn.execute(
+                    """
+                    INSERT INTO gateway_runtime_state (state_key, state_value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(state_key) DO UPDATE SET
+                        state_value = excluded.state_value,
+                        updated_at = excluded.updated_at
+                    """,
+                    (k, v, now_iso),
+                )
+        self._runtime_override_mode = mode
+        self._runtime_override_llm = llm_enabled
 
     def _read_yaml_cached(self, path: pathlib.Path) -> dict[str, Any]:
         """F-11: mtime/size-keyed in-memory YAML cache to eliminate per-request disk parsing."""
@@ -197,7 +259,7 @@ def load_default_context(
         champion=champion,
         challenger=challenger,
         policy=policy,
-        rules_path=REPO_ROOT / "configs" / "hard_rules_v1.yaml",
+        rules_path=resolve_active_rules_path(REPO_ROOT / "configs" / "hard_rules_v1.yaml"),
         kill_switch_path=REPO_ROOT / "configs" / "kill_switch.yaml",
     )
     ctx.triage_runner = _build_default_triage_runner(champion, challenger, db_lock=ctx.db_lock)
@@ -239,7 +301,7 @@ def _row_to_response(row: sqlite3.Row, *, idempotent_replay: bool, redacted_fiel
 def create_app(ctx: GatewayContext | None = None) -> FastAPI:
     from riskguard.gateway.dashboard_routes import create_dashboard_router
 
-    app = FastAPI(title="RiskGuard v5.0-Final Decision Gateway", version="5.0.0")
+    app = FastAPI(title="RiskGuard v7.1 Decision Gateway", version="7.1.0")
     app.state.ctx = ctx
     app.include_router(create_dashboard_router())
 
@@ -854,10 +916,105 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             apply_override=apply_override,
         )
         if res["applied"]:
-            c._runtime_override_mode = res["recommended_mode"]
-            c._runtime_override_llm = res["recommended_llm_triage_enabled"]
+            c.persist_runtime_override(res["recommended_mode"], bool(res["recommended_llm_triage_enabled"]))
             c.metrics.circuit_breaker_trips_total.labels(tier="p0_realtime_15m", new_mode=res["recommended_mode"]).inc()
         return res
+
+    @app.post("/v1/risk/outcomes")
+    def record_outcome(req: OutcomeRequest, request: Request) -> dict[str, Any]:
+        """Record immutable delayed ground-truth label (chargeback/default) linked to an audit decision."""
+        c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_SERVICE, ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        if not math.isfinite(req.loss_amount):
+            raise HTTPException(status_code=422, detail="loss_amount must be finite")
+        now_iso = datetime.now(UTC).isoformat()
+        obs_ts = req.observed_at or now_iso
+        mat_ts = req.matured_at or now_iso
+        outcome_id = f"out_{uuid.uuid4().hex[:16]}"
+        with c.db_lock, immediate_tx(c.conn):
+            dec = c.conn.execute(
+                "SELECT decision_id, action FROM decisions WHERE decision_id = ?",
+                (req.decision_id,),
+            ).fetchone()
+            if dec is None:
+                raise HTTPException(status_code=404, detail=f"Decision not found: {req.decision_id}")
+            try:
+                c.conn.execute(
+                    """
+                    INSERT INTO outcomes (
+                        outcome_id, decision_id, true_label, loss_amount,
+                        label_source, observed_at, matured_at, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        outcome_id, req.decision_id, int(req.true_label), float(req.loss_amount),
+                        req.label_source, obs_ts, mat_ts, now_iso,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise HTTPException(status_code=409, detail=f"OUTCOME_ALREADY_RECORDED: {req.decision_id}") from exc
+            enqueue_outbox_event(
+                c.conn,
+                event_type="OutcomeRecorded",
+                aggregate_id=req.decision_id,
+                payload={
+                    "outcome_id": outcome_id,
+                    "decision_id": req.decision_id,
+                    "true_label": int(req.true_label),
+                    "loss_amount": float(req.loss_amount),
+                    "label_source": req.label_source,
+                },
+            )
+        return {
+            "outcome_id": outcome_id,
+            "decision_id": req.decision_id,
+            "decision_action": str(dec["action"]),
+            "true_label": int(req.true_label),
+            "loss_amount": float(req.loss_amount),
+            "label_source": req.label_source,
+            "matured_at": mat_ts,
+        }
+
+    @app.get("/v1/risk/outcomes/summary")
+    def outcomes_summary(request: Request) -> dict[str, Any]:
+        """Summarize matured delayed-outcome feedback joined with immutable decisions."""
+        c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR, ROLE_SERVICE}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        with c.db_lock:
+            row = c.conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS n_matured,
+                    COALESCE(SUM(o.true_label), 0) AS n_fraud,
+                    COALESCE(SUM(CASE WHEN o.true_label = 1 THEN o.loss_amount ELSE 0.0 END), 0.0) AS total_fraud_loss,
+                    COALESCE(SUM(CASE WHEN o.true_label = 1 AND d.action = 'approve' THEN o.loss_amount ELSE 0.0 END), 0.0) AS leaked_fraud_loss,
+                    COALESCE(SUM(CASE WHEN o.true_label = 0 AND d.action = 'reject' THEN 1 ELSE 0 END), 0) AS false_positive_rejects
+                FROM outcomes o
+                JOIN decisions d ON d.decision_id = o.decision_id
+                """
+            ).fetchone()
+        n_m = int(row["n_matured"]) if row else 0
+        n_f = int(row["n_fraud"]) if row else 0
+        tot_loss = float(row["total_fraud_loss"]) if row else 0.0
+        leak_loss = float(row["leaked_fraud_loss"]) if row else 0.0
+        return {
+            "n_matured": n_m,
+            "n_fraud": n_f,
+            "realized_fraud_rate": round(n_f / n_m, 6) if n_m > 0 else None,
+            "total_fraud_loss": round(tot_loss, 2),
+            "leaked_fraud_loss_on_approve": round(leak_loss, 2),
+            "false_positive_rejects": int(row["false_positive_rejects"]) if row else 0,
+        }
 
     @app.post("/v1/platform/rules/evaluate-zen")
     def evaluate_rules_via_zen(features: dict[str, Any], request: Request) -> dict[str, Any]:
@@ -888,3 +1045,41 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
 
 
 app = create_app()
+
+
+def create_manifest_app(
+    artifact_manifest_path: str | pathlib.Path | None = None,
+    dataset_id: str | None = None,
+) -> FastAPI:
+    """App factory serving a cryptographically verified ArtifactManifest via decision_core.decide_single()."""
+    from riskguard.data.manifest import SchemaRegistry
+    from riskguard.gateway.universal_serving import GenericManifestPredictor
+
+    mpath_raw = str(artifact_manifest_path or os.environ.get("RISKGUARD_ARTIFACT_MANIFEST", "")).strip()
+    ds_id = str(dataset_id or os.environ.get("RISKGUARD_DATASET_ID", "")).strip()
+    if not mpath_raw or not ds_id:
+        return create_app()
+
+    mpath = pathlib.Path(mpath_raw)
+    manifest = SchemaRegistry().get(ds_id)
+    predictor = GenericManifestPredictor.load_from_dir(mpath.parent, expected_dataset_manifest=manifest)
+    manifest_app = FastAPI(title=f"RiskGuard v7.1 Manifest Serving ({ds_id})", version="7.1.0")
+    manifest_app.state.predictor = predictor
+
+    @manifest_app.get("/health")
+    def manifest_health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "mode": "artifact_manifest",
+            "dataset_id": predictor.dataset_id,
+            "model_version": predictor.model_version,
+            "policy_version": predictor.policy_version,
+            "auth_required": is_auth_required(),
+        }
+
+    @manifest_app.post("/v1/manifest/evaluate")
+    def manifest_evaluate(features: dict[str, Any], request: Request) -> dict[str, Any]:
+        authenticate_request(request, allowed_roles=frozenset({ROLE_SERVICE, ROLE_ANALYST, ROLE_OFFICER}))
+        return predictor.predict_one(features)
+
+    return manifest_app

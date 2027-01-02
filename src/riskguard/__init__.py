@@ -1,2 +1,2 @@
-"""RiskGuard v5.0-Final package."""
-__version__ = "0.1.0"
+"""RiskGuard — Open-source conformal exposure & zero-leakage risk governance harness."""
+__version__ = "7.1.0"

@@ -265,11 +265,12 @@ def _cmd_eval_report(args: argparse.Namespace) -> int:
 
 
 def _cmd_replay(args: argparse.Namespace) -> int:
+    from riskguard.gateway.api import resolve_active_rules_path
     from riskguard.gateway.replay_cli import replay_audit_db
 
     v2_pol = REPO_ROOT / "reports" / "frozen_policy_m6_v2.json"
     pol = pathlib.Path(args.policy) if args.policy else (v2_pol if v2_pol.exists() else REPO_ROOT / "reports" / "frozen_policy_m6.json")
-    rules = pathlib.Path(args.rules) if args.rules else (REPO_ROOT / "configs" / "hard_rules_v1.yaml")
+    rules = pathlib.Path(args.rules) if args.rules else resolve_active_rules_path(REPO_ROOT / "configs" / "hard_rules_v1.yaml")
     res = replay_audit_db(pathlib.Path(args.db), pol, rules)
     _emit(res, as_json=args.json)
     return EXIT_OK if res["passed"] else EXIT_PARITY_MISMATCH
@@ -290,12 +291,14 @@ def _cmd_audit_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_serve(args: argparse.Namespace) -> int:
+    import os
+
     import uvicorn
 
     if args.artifact_manifest:
         reg = SchemaRegistry()
         m = reg.get(args.dataset)
-        from riskguard.data.adapter import verify_artifact_manifest
+        from riskguard.data.adapter import sha256_file_hex, verify_artifact_manifest
 
         mpath = pathlib.Path(args.artifact_manifest)
         sibling_model = mpath.parent / "lgbm_booster.txt"
@@ -309,11 +312,42 @@ def _cmd_serve(args: argparse.Namespace) -> int:
             expected_dataset_manifest=m,
             model_file_path=sibling_model,
         )
-        from riskguard.data.adapter import sha256_file_hex
-
         if sha256_file_hex(sibling_state) != art.state_sha256:
             raise ValueError(f"ARTIFACT_STATE_SHA_MISMATCH: {sibling_state}")
+        os.environ["RISKGUARD_ARTIFACT_MANIFEST"] = str(mpath.resolve())
+        os.environ["RISKGUARD_DATASET_ID"] = str(args.dataset)
+        uvicorn.run("riskguard.gateway.api:create_manifest_app", host=args.host, port=args.port, factory=True)
+        return EXIT_OK
     uvicorn.run("riskguard.gateway.api:app", host=args.host, port=args.port)
+    return EXIT_OK
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    from riskguard.demo import run_demo
+
+    rep = run_demo(out_dir=pathlib.Path(args.out_dir), n_rows=int(args.rows), seed=int(args.seed))
+    _emit(rep, as_json=args.json)
+    return EXIT_OK
+
+
+def _cmd_shadow_pnl(args: argparse.Namespace) -> int:
+    from riskguard.governance.shadow_pnl import UnitEconomics, run_shadow_pnl_from_file
+
+    econ = UnitEconomics(
+        fraud_loss_per_case=float(args.fraud_loss),
+        good_ltv_per_account=float(args.good_ltv),
+        manual_review_cost=float(args.review_cost),
+        step_up_cost=float(args.step_up_cost),
+    )
+    rep = run_shadow_pnl_from_file(
+        pathlib.Path(args.data),
+        label_col=args.label_col,
+        action_col=args.action_col,
+        amount_col=args.amount_col,
+        econ=econ,
+        out_dir=pathlib.Path(args.out_dir) if args.out_dir else None,
+    )
+    _emit(rep, as_json=args.json)
     return EXIT_OK
 
 
@@ -469,6 +503,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_rb.add_argument("--target", required=True)
     p_rb.add_argument("--pointer", default="configs/rules_active.json")
     p_rb.add_argument("--json", action="store_true", default=False)
+
+    p_dm = sub.add_parser("demo", help="Zero-data 60s synthetic end-to-end governance demo.")
+    p_dm.add_argument("--out-dir", default="demo_out")
+    p_dm.add_argument("--rows", type=int, default=3600)
+    p_dm.add_argument("--seed", type=int, default=42)
+    p_dm.add_argument("--json", action="store_true", default=False)
+
+    p_pnl = sub.add_parser("shadow-pnl", help="CRO-ready Shadow P&L financial replay over scored CSV/Parquet.")
+    p_pnl.add_argument("--data", required=True)
+    p_pnl.add_argument("--label-col", default="fraud_bool")
+    p_pnl.add_argument("--action-col", default="action")
+    p_pnl.add_argument("--amount-col", default=None)
+    p_pnl.add_argument("--fraud-loss", type=float, default=1200.0)
+    p_pnl.add_argument("--good-ltv", type=float, default=180.0)
+    p_pnl.add_argument("--review-cost", type=float, default=8.5)
+    p_pnl.add_argument("--step-up-cost", type=float, default=1.2)
+    p_pnl.add_argument("--out-dir", default=None)
+    p_pnl.add_argument("--json", action="store_true", default=False)
     return p
 
 
@@ -498,6 +550,10 @@ def main(argv: list[str] | None = None) -> int:
             return _cmd_rules_replay(args)
         if args.cmd == "rules" and args.ru_cmd == "rollback":
             return _cmd_rules_rollback(args)
+        if args.cmd == "demo":
+            return _cmd_demo(args)
+        if args.cmd == "shadow-pnl":
+            return _cmd_shadow_pnl(args)
         return EXIT_ERROR
     except Exception as exc:  # noqa: BLE001 - top-level CLI boundary emits structured JSON errors
         _emit({"ok": False, "error_type": type(exc).__name__, "error": str(exc)}, as_json=bool(getattr(args, "json", False)))

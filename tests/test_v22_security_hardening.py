@@ -19,7 +19,10 @@ from riskguard.gateway.auth import (
     is_auth_required,
     revoke_jti,
 )
-from riskguard.gateway.rule_guards import classify_appeal_eligibility, redact_audit_payload
+from riskguard.gateway.rule_guards import (
+    classify_appeal_eligibility,
+    redact_audit_payload,
+)
 from riskguard.gateway.zen_rules import compile_rules_to_jdm
 
 
@@ -147,7 +150,7 @@ def test_recursive_redaction_depth_cycle_and_unknown_action(monkeypatch: pytest.
     monkeypatch.setenv("RISKGUARD_ENV", "production")
     monkeypatch.delenv("RISKGUARD_AUDIT_HMAC_KEY", raising=False)
     with pytest.raises(RuntimeError, match="MISSING_REQUIRED_ENV"):
-        redact_audit_payload({"email": "alice@example.com"})
+        redact_audit_payload({"email": "user@example.com"})
 
     monkeypatch.setenv("RISKGUARD_AUDIT_HMAC_KEY", "test-hmac-key-32-bytes-minimum!!")
     nested = {"outer": {"list": [{"raw_ip": "1.2.3.4", "ok": 1}]}}
@@ -156,7 +159,7 @@ def test_recursive_redaction_depth_cycle_and_unknown_action(monkeypatch: pytest.
     assert cleaned["outer"]["list"][0]["raw_ip"].startswith("hmac256:")
 
     # Depth > 8 forcibly redacted
-    deep: dict = {"email": "secret@example.com"}
+    deep: dict = {"email": "redacted@example.com"}
     for _ in range(10):
         deep = {"wrap": deep}
     c_deep, _ = redact_audit_payload(deep)
@@ -179,11 +182,10 @@ def test_readonly_db_and_immediate_tx(tmp_path: pathlib.Path) -> None:
         wconn.execute(
             "INSERT INTO approval_nonces (nonce, rule_id, actor_sub, used_at) VALUES ('n1', 'R1', 'alice', '2027-01-01')"
         )
-    with pytest.raises(sqlite3.IntegrityError):
-        with immediate_tx(wconn):
-            wconn.execute(
-                "INSERT INTO approval_nonces (nonce, rule_id, actor_sub, used_at) VALUES ('n1', 'R1', 'bob', '2027-01-01')"
-            )
+    with pytest.raises(sqlite3.IntegrityError), immediate_tx(wconn):
+        wconn.execute(
+            "INSERT INTO approval_nonces (nonce, rule_id, actor_sub, used_at) VALUES ('n1', 'R1', 'bob', '2027-01-01')"
+        )
     rconn = connect_readonly_db(dbp)
     assert rconn.execute("SELECT COUNT(*) FROM approval_nonces").fetchone()[0] == 1
     with pytest.raises(sqlite3.OperationalError):

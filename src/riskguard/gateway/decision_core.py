@@ -11,6 +11,7 @@ from riskguard.gateway.rule_guards import (
     AppealEligibility,
     classify_appeal_eligibility,
     compute_rule_version_sha,
+    topological_order_rules,
     validate_rule_config,
 )
 from riskguard.modeling.mondrian_cp import ConformalSet, mondrian_predict_set
@@ -131,7 +132,16 @@ def _in_canary_bucket(rule_id: str, features: dict[str, Any], traffic_pct: float
         return False
     if traffic_pct >= 100.0:
         return True
-    key = str(features.get("entity_id") or features.get("idempotency_key") or features.get("TransactionID") or "")
+    raw_key = (
+        features.get("routing_key")
+        or features.get("entity_id")
+        or features.get("idempotency_key")
+        or features.get("TransactionID")
+    )
+    key = str(raw_key).strip() if raw_key is not None else ""
+    if not key:
+        # Fail-Closed: without a stable routing key, hashing "" collapses canary 10% into 0% or 100%.
+        return False
     h = hashlib.sha256(f"{rule_id}:{key}".encode()).digest()
     bucket = int.from_bytes(h[:4], "big") % 10000
     return (bucket / 100.0) < traffic_pct
@@ -142,25 +152,26 @@ def evaluate_hard_rules(
     rule_config: dict[str, Any],
     *,
     include_shadow: bool = False,
+    now_utc: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], str, str]:
-    """Validate DAG/priorities and evaluate enabled approved rules in deterministic order.
+    """Validate DAG/priorities and evaluate enabled approved rules in deterministic topological order.
 
-    v7.0 supports:
-    - `depends_on` runtime gating (rule evaluates only if all declared deps already matched)
-    - `expires_at` ISO-8601 UTC TTL auto-expiry
+    v7.1 supports:
+    - `depends_on` runtime gating (evaluated in topological order so child priority < parent works)
+    - `expires_at` ISO-8601 UTC TTL auto-expiry (invalid TTL fails closed as expired)
     - `mode: enforce | shadow | canary` (`shadow` never blocks unless `include_shadow=True`)
     """
-    ordered = validate_rule_config(rule_config)
+    ordered = topological_order_rules(validate_rule_config(rule_config))
     rule_version = str(rule_config.get("version", "rules-unknown"))
     rule_sha = compute_rule_version_sha(rule_config)
     hits: list[dict[str, Any]] = []
     matched_ids: set[str] = set()
-    now_utc = datetime.now(UTC)
+    ts_now = now_utc if now_utc is not None else datetime.now(UTC)
 
     for rule in ordered:
         if not rule.get("enabled", False) or rule.get("status") != "approved":
             continue
-        if _rule_expired(rule, now_utc):
+        if _rule_expired(rule, ts_now):
             continue
         deps = [str(d) for d in (rule.get("depends_on") or [])]
         if deps and not all(d in matched_ids for d in deps):
@@ -274,6 +285,7 @@ def decide_single(
             kill_switch_mode=kill_switch_mode,
             effective_execution_mode="rules_only",
             fallback_reason="KILL_SWITCH_RULES_ONLY",
+            shadow_rule_hits=shadow_hit_ids,
         )
 
     # Active decision probability & mode-specific calibrated thresholds (F-09)
@@ -301,6 +313,7 @@ def decide_single(
                 kill_switch_mode=kill_switch_mode,
                 effective_execution_mode=effective_mode,
                 fallback_reason="NON_FINITE_OR_OUT_OF_RANGE_PROB",
+                shadow_rule_hits=shadow_hit_ids,
             )
         p = p_opt
         eff_tau_rej = policy.champion_tau_rej if policy.champion_tau_rej is not None else policy.tau_rej
@@ -331,6 +344,7 @@ def decide_single(
                 kill_switch_mode=kill_switch_mode,
                 effective_execution_mode=effective_mode,
                 fallback_reason="NON_FINITE_OR_OUT_OF_RANGE_PROB",
+                shadow_rule_hits=shadow_hit_ids,
             )
         p = p_opt
         eff_tau_rej = policy.tau_rej
@@ -357,6 +371,7 @@ def decide_single(
             kill_switch_mode=kill_switch_mode,
             effective_execution_mode=effective_mode,
             fallback_reason=fallback_reason,
+            shadow_rule_hits=shadow_hit_ids,
         )
 
     # P2 - P5 (F-02: cp_gray_zone_triggers_step_up=False keeps tau_step authoritative while recording gray-zone code)

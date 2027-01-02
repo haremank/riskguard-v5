@@ -96,6 +96,13 @@ def run_adaptive_cp_m7(out_path: pathlib.Path | None = None) -> dict[str, Any]:
             "clip_bounds": w_info["clip_bounds"],
             "min_ess_ratio_guard": w_info["min_ess_ratio_guard"],
             "ess_guard_triggered_fallback": w_info["ess_guard_triggered_fallback"],
+            "raw_ess_warning": bool(float(w_info["raw_ess_ratio"]) < 0.05),
+            "raw_ess_note": (
+                "EXTREME_COVARIATE_SHIFT: unclipped ESS < 5%; clipping [0.2, 5.0] bounds variance "
+                "but does NOT restore full importance-weighting reliability."
+                if float(w_info["raw_ess_ratio"]) < 0.05
+                else "OK"
+            ),
         },
         "fixed_mondrian_m5_on_m7": {"q0": q0_fix, "q1": q1_fix, **cov_fix},
         "weighted_mondrian_on_m7": {**wq, **cov_w},
