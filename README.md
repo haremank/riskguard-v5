@@ -54,12 +54,12 @@ flowchart LR
     DB --> PNL["Shadow P&L & SR 26-2 Model Card"]
 ```
 
-### Core Highlights (`v7.1.1`)
+### Core Highlights (`v7.2.0`)
 
 - **Strict 0-LLM decision hot path**: in-process scoring kernel `p50 = 0.306 ms` (`v22_m7_ab_benchmark_live.json`), FastAPI + SQLite WAL end-to-end `p50 = 12.88 ms / p95 = 19.65 ms / p99 = 24.75 ms` (`m7_blind_test_result.json`), offline–online parity max prob diff `4.99e-11`, `NaN/Inf` fail-closed to `manual_review`.
 - **Rule parity & audit guarantee**: `ZenRuleEngineAdapter` and `decision_core.evaluate_hard_rules()` share topological DAG ordering, ISO-8601 TTL expiry, canary routing-key fail-closed bucketing, numeric string coercion, and shadow isolation (`shadow_rule_hits_json` persisted in `decisions`).
 - **Unified governed serving**: `riskguard serve --artifact-manifest` attaches `GenericManifestPredictor` directly into `create_app()` — inheriting JWT revocation, CSRF/security headers, PII redaction, and immutable `decisions` audit logging (fail-closed if env missing).
-- **Delayed label feedback & resettable kill switch**: `POST /v1/risk/outcomes` (ISO-8601 validated, maturity-filtered summary), `gateway_runtime_state` (`PRAGMA data_version` cross-worker sync + `POST /v1/platform/kill-switch/reset`), and dynamic `rules_active.json` pointer hot reload.
+- **Delayed label feedback & resettable kill switch**: `POST /v1/risk/outcomes` (ISO-8601 validated, maturity-filtered summary), append-only event-sourced `outcome_events` (`POST /v1/risk/outcome-events`, chargeback / recovery / representment reconciliation), `gateway_runtime_state` (`PRAGMA data_version` cross-worker sync + `POST /v1/platform/kill-switch/reset`), and dynamic `rules_active.json` pointer hot reload.
 - **Visual proof**:
 
 ![M7 Model Comparison](docs/assets/fig1_m7_model_comparison.png)
@@ -76,6 +76,9 @@ flowchart LR
 | **ULB Credit Card** (`v6.2`) | `competition_upgrades_v62.json` | `284,807` | `0.9649 / 0.4965 / 0.8429` | Fixed `platt_a: 3e-6 → 0.9839` (unweighted blend) |
 | **ULB Credit Card** (`v7 CRC`) | `v7_upgrades_benchmarks.json` | `284,807` | `0.9616 / 0.3797 / 0.8002` | Tiny blind set (`n_pos=12`, `cal=24`) flags `UNDERPOWERED` / `DEGENERATE_ALL_REJECT` at `α=0.10` |
 | **Give Me Some Credit** | `competition_upgrades_v62.json` | `150,000` | `0.8646 / 0.4018 / 0.5816` | No time axis → `OOT` & `Gini Stability` strictly marked `NOT_APPLICABLE` |
+| **CFPB Complaints** (real text) | `v72_real_data_benchmarks.json` | `31,293` | `0.7907 / 0.5348` (fusion) | Causal `date_received` OOT (`n=6,259`, `pos=24.25%`); `TF-IDF` `0.7875` (`<0.90`, no template leak); fusion vs tabular **`ΔROC=+0.1022`** (`95% CI [0.0903, 0.1132]`, `p=0.0`); Mondrian `Y=1=91.57%`; `Live-LLM` `SKIPPED_LOCAL_ENDPOINT_OFFLINE` |
+| **BAF `M6` Shadow P&L** (sandbox) | `v72_real_data_benchmarks.json` | `20,000` | — (`M7` untouched) | Assumed unit econ (`$1,200` fraud / `$180` LTV, no tx amounts): vs Approve-All **`$83,502.70 (26.46%)`**; vs incumbent (`champion_only_no_rules`) **`+$12,559.30 (5.13%)`**, `95% CI [$2,506.64, $23,067.85]`, **`p=0.008`** |
+| **GMSC BYOM HTTP E2E** | `v72_real_data_benchmarks.json` | `10,000` | — (contract test) | `/v1/manifest/evaluate`: `200` → `Replay` → `409` → `401` (revoked `jti`); `outcome_events` (`+$800 / -$300 / -$500`) reconciles to **`$0.00`** net loss |
 | **Live-LLM A/B (`M7`)** | `v22_m7_ab_benchmark_live.json` | `50` borderline | `armA=0.80` vs `armB=0.79` | `deepseek-v4.1-flash`: **`TP=0, FP=33, FPR=71.7%`**, `p95=1.53s` → cut from hot path ([case study](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md)) |
 
 ---
@@ -110,7 +113,7 @@ Additional **non-core reference modules** are retained cleanly in-tree (zero sid
 ## Verification
 
 ```bash
-ruff check src tests scripts
+ruff check src tests scripts examples
 python scripts/check_doc_script_sync.py
 python scripts/publish_audit.py .
 pytest -q

@@ -4,6 +4,7 @@ All notable changes are documented here. Format follows Keep a Changelog.
 
 ## [7.2.0] — 2027-01-02
 ### Added
+- Real-data end-to-end verification (`scripts/run_v72_real_data_benchmarks.py` → `reports/v72_real_data_benchmarks.json`): causal OOT ablation on **31,293 real CFPB complaint narratives** (`CC0-1.0`; `TF-IDF ROC=0.7875`, fusion `ROC=0.7907`, `ΔROC=+0.1022 p=0.0`, `Live-LLM SKIPPED_LOCAL_ENDPOINT_OFFLINE`), **BAF `M6` sandbox Shadow P&L** (`+$12,559.30` vs incumbent, `p=0.008`, `M7` untouched), and **GMSC BYOM HTTP E2E** (`200/Replay/409/401` + `outcome_events` `$0.00` reconciliation).
 - Append-only event-sourced **`outcome_events`** ledger (`POST /v1/risk/outcome-events`, `GET /v1/risk/outcome-events/summary`) supporting chargeback filing, representment wins, reversals, and partial recoveries (SQLite + PG16 blueprint).
 - **`riskguard demo`** now emits **`demo_scored.csv`** and single-file inline-SVG **`demo_report.html`** (GitHub Pages ready).
 - **`shadow_pnl.py`** stdlib CSV reader (zero `polars` needed for `[demo]`), fail-closed explicit column checks, stratified **95% Bootstrap CI & one-sided p-value**, and all 9 `UnitEconomics` flags exposed in CLI.

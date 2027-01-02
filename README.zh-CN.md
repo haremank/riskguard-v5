@@ -47,6 +47,9 @@ riskguard shadow-pnl --data ./demo_out/demo_scored.csv --baseline-action-col inc
    - **IEEE-CIS `OOT M5`（`590,540`）**：`v6.2` 三模 `PR=0.5145`，`v7.0` 单模 `ROC=0.8952 / PR=0.5076`；`Censored Delayed-ACI (α=0.15)` 自动放行 `68.05%` 且真实金额漏损 `11.98% <= 15%`（`OK`）。
    - **ULB（`284,807`）**：`competition_upgrades_v62.json` 取得 `ROC=0.9649 / PR=0.4965 / KS=0.8429`（修复 `platt_a: 3e-6 → 0.9839`）；`v7_upgrades_benchmarks.json` 单模 CRC 回测为 `ROC=0.9616 / PR=0.3797 / KS=0.8002` 且 `α=0.10` 小样本诚实标 `UNDERPOWERED` / `DEGENERATE_ALL_REJECT`。
    - **GMSC（`150,000`）**：无时间轴诚实降级 `cross_sectional_iid_only` / `Gini Stability=NOT_APPLICABLE`。
+   - **CFPB 真实投诉文本（`31,293` 条 `CC0-1.0`）**：按 `date_received` 严格因果切分盲测 `OOT`（`n=6,259`, 赔付正例 `24.25%`）— `Tabular-only ROC=0.6885`、`TF-IDF ROC=0.7875`（`<0.90`，无模板泄露）、`Fusion ROC=0.7907 / PR=0.5348 / ECE=0.0223`（较纯表格 **`ΔROC=+0.1022`**, `95% CI [0.0903, 0.1132]`, `p=0.0`），Mondrian `Y=1` 覆盖 `91.57%`；`Live-LLM` 因本地端点离线如实标 `SKIPPED_LOCAL_ENDPOINT_OFFLINE`。
+   - **BAF `M6` 沙盒 Shadow P&L（`20,000` 行，假设单价，`M7` 未动）**：较全放行净省 **`$83,502.70 (26.46%)`**；较现网策略（`champion_only_no_rules`）增量净省 **`$12,559.30 (5.13%)`**（`95% CI [$2,506.64, $23,067.85]`, **`p=0.008`**）。
+   - **GMSC BYOM HTTP 端到端（`10,000` 行）**：`/v1/manifest/evaluate` 实测 `200 → Replay → 409 → 401（吊销 jti）`；`outcome_events`（`+$800 / -$300 / -$500`）净损精确对账 **`$0.00`**。
    - **Live-LLM 双臂 A/B（`M7`, 45 次真实调用）**：原始 LLM Skeptic `TP=0, FP=33, Recall=0%, FPR=71.7%`、`p95=1.53s` → 决策热路径严守 `0-LLM`。
 
 ---
@@ -62,7 +65,7 @@ riskguard shadow-pnl --data ./demo_out/demo_scored.csv --baseline-action-col inc
 ## 验证命令与协议
 
 ```bash
-ruff check src tests scripts
+ruff check src tests scripts examples
 python scripts/check_doc_script_sync.py
 python scripts/publish_audit.py .
 pytest -q

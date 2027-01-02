@@ -11,9 +11,15 @@
 2. **We caught our own textbook math & NLP illusions** ([FAILURE_GALLERY](FAILURE_GALLERY.md)): Label-shift estimators (`MLLS EM`, `BBSE`) collapsed `-99.99%` under `M7` covariate shift (`Domain AUROC=0.9818`, **`raw_ess_ratio=0.0148`** — now triggers hard `CONSERVATIVE_SAFE_MODE` fallback before clipping!). On semi-synthetic appeal text, supervised `TF-IDF+LR` hit `ROC=1.0000`, immediately exposing template leakage before claiming LLM lift.
 3. **Right-censored dollar-budget control & single-semantics rules**: On `IEEE-CIS M5` (`$470k` exposure, `2,730` right-censored frauds), `Censored Delayed-ACI` (`α=0.15`) kept real dollar leakage at **`11.98% <= 15%`** at **`68.05%`** auto-approve (`status=OK`). `GoRules ZenEngine` (MIT) and `decision_core.py` pass differential parity across `shadow`, `canary`, `expires_at` TTL, numeric string coercion, and topological `depends_on`.
 
+## Real-Data `v7.2.0` Verification Receipts (`reports/v72_real_data_benchmarks.json`)
+
+- **Real de-identified dispute text (`CFPB CC0-1.0`, `n=31,293`)**: Causal `date_received` OOT (`n=6,259`, monetary relief rate `24.25%`) — `TF-IDF+LR` hits `ROC=0.7875` (`<0.90`, confirming non-trivial real text vs synthetic `1.0000`); `Tabular+Text` fusion achieves `ROC=0.7907 / PR=0.5348 / ECE=0.0223` (**`ΔROC=+0.1022`** vs tabular-only `0.6885`, `95% CI [0.0903, 0.1132]`, `p=0.0`), Mondrian `Y=1=91.57%` (`Live-LLM` honestly marked `SKIPPED_LOCAL_ENDPOINT_OFFLINE`).
+- **Real `BAF M6` sandbox Shadow P&L (`n=20,000`, assumed unit econ, `M7` untouched)**: Net savings vs Approve-All **`$83,502.70 (26.46%)`**, incremental savings vs incumbent (`champion_only_no_rules`) **`+$12,559.30 (5.13%)`** (`95% CI [$2,506.64, $23,067.85]`, **`p=0.008`**).
+- **Real `GMSC` BYOM HTTP contract (`10k` trained → `create_manifest_app`)**: `/v1/manifest/evaluate` passes `200 → Replay → 409 → 401` (revoked `jti`); append-only `outcome_events` (`+$800 / -$300 / -$500`) reconciles to exact **`$0.00`** net loss.
+
 ## Explicit Production Boundaries (Zero Overclaiming)
 
 - **Runtime DB**: SQLite WAL with immutable triggers (`decisions`, `human_overrides`, `outcomes`, `outcome_events`, `rule_candidates`). `pg_schema.sql` is a **PG16 blueprint only**.
 - **Fairness**: `FPR_Ratio` on BAF `M7` remains `2.3250–2.7544 > 1.25` due to `3.04×` baseline fraud rate difference ([ECOA_LDA_MEMO](ECOA_LDA_MEMO.md)). Group-specific age thresholds are **strictly forbidden** in production.
-- **Unstructured text**: Real de-identified appeal corpus (`n >= 2,000`) is external data not yet bundled in this repo.
+- **Unstructured text**: Live-LLM evaluation on the real `CFPB` text corpus is currently `SKIPPED_LOCAL_ENDPOINT_OFFLINE` (local endpoint offline); `CFPB` is public monetary-relief complaint text rather than internal fraud-appeal transcripts.
 - **Reference modules**: `domains/*`, `kairos_sandbox.py`, and `online_state_and_graph.py` are kept cleanly in-tree with zero side effects on the core fraud/credit path.

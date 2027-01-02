@@ -1,0 +1,158 @@
+{
+  "generated_at": "2027-01-02T07:43:41.425402+00:00",
+  "version": "v7.2.0",
+  "m7_touched": false,
+  "cfpb_real_text_ablation": {
+    "dataset": "mexwell/bank-and-credit-card-complaints (CC0-1.0)",
+    "data_regime": "REAL_DEIDENTIFIED_PUBLIC_TEXT_CAUSAL_OOT",
+    "target": "company_response_to_consumer == 'Closed with monetary relief'",
+    "date_range": {
+      "train_min": "2015-03-19",
+      "train_max": "2016-07-13",
+      "cal_min": "2016-07-13",
+      "cal_max": "2016-11-01",
+      "oot_min": "2016-11-01",
+      "oot_max": "2017-04-04"
+    },
+    "splits": {
+      "n_total": 31293,
+      "n_train": 18775,
+      "n_cal": 6259,
+      "n_oot": 6259,
+      "oot_positives": 1518,
+      "oot_pos_rate": 0.242531
+    },
+    "arms": {
+      "tabular_only": {
+        "model": "tabular_only_ohe_lr",
+        "oot_roc_auc": 0.688495,
+        "oot_pr_auc": 0.416746,
+        "oot_ece_15bin": 0.024372,
+        "mondrian_y1_coverage": 0.9104,
+        "mondrian_y0_coverage": 0.9437,
+        "gray_zone_rate": 0.6862
+      },
+      "text_only_tfidf_lr": {
+        "model": "text_only_tfidf_lr",
+        "oot_roc_auc": 0.78749,
+        "oot_pr_auc": 0.526118,
+        "oot_ece_15bin": 0.030327,
+        "mondrian_y1_coverage": 0.9124,
+        "mondrian_y0_coverage": 0.9395,
+        "gray_zone_rate": 0.5253
+      },
+      "tabular_plus_text_fusion": {
+        "model": "tabular_plus_text_tfidf_lr",
+        "oot_roc_auc": 0.790699,
+        "oot_pr_auc": 0.534771,
+        "oot_ece_15bin": 0.022266,
+        "mondrian_y1_coverage": 0.9157,
+        "mondrian_y0_coverage": 0.9454,
+        "gray_zone_rate": 0.5258
+      },
+      "live_llm_arm": "SKIPPED_LOCAL_ENDPOINT_OFFLINE"
+    },
+    "non_trivial_text_check": {
+      "tfidf_roc_below_0_90": true,
+      "tfidf_oot_roc": 0.78749,
+      "note": "Contrast with synthetic template benchmark where TF-IDF hit ROC=1.0000."
+    },
+    "fusion_vs_tabular_bootstrap": {
+      "delta_roc_auc": 0.102203,
+      "ci95_low": 0.09031,
+      "ci95_high": 0.113233,
+      "p_value_one_sided": 0.0,
+      "n_boot": 200
+    },
+    "runtime_sec": 11.23
+  },
+  "baf_m6_real_shadow_pnl": {
+    "data_split": "BAF_M6_SANDBOX_SUBSAMPLE_20000 (M7 UNTOUCHED)",
+    "incumbent_definition": "champion_only_no_rules",
+    "challenger_definition": "policy-m6-v2 (challenger + enabled YAML rules)",
+    "n_rows": 20000,
+    "n_fraud": 263,
+    "fraud_rate": 0.01315,
+    "uses_transaction_amounts": false,
+    "unit_economics_assumptions": {
+      "fraud_loss_per_case": 1200.0,
+      "good_ltv_per_account": 180.0,
+      "manual_review_cost": 8.5,
+      "step_up_cost": 1.2,
+      "step_up_good_dropout": 0.08,
+      "step_up_fraud_deterrence": 0.35,
+      "bureau_cost_saved_per_fast_reject": 2.5,
+      "analyst_review_catch_rate": 0.85,
+      "analyst_good_release_rate": 0.94
+    },
+    "baseline_approve_all": {
+      "fraud_loss": 315600.0,
+      "total_cost": 315600.0
+    },
+    "riskguard_tiered": {
+      "leaked_fraud_loss": 180840.0,
+      "fraud_dollars_saved": 134760.0,
+      "false_positive_ltv_loss": 45741.6,
+      "ops_cost": 5845.7,
+      "bureau_cost_saved": 330.0,
+      "total_cost": 232097.3,
+      "net_savings_vs_approve_all": 83502.7,
+      "net_savings_pct": 26.46,
+      "bootstrap": {
+        "ci95_low": 62741.33,
+        "ci95_high": 105444.59,
+        "p_value_one_sided": 0.0,
+        "n_boot": 500
+      }
+    },
+    "tiers": {
+      "approve": {
+        "count": 17582,
+        "share": 0.8791,
+        "fraud_rate": 0.005233
+      },
+      "step_up_cap": {
+        "count": 1861,
+        "share": 0.09305,
+        "fraud_rate": 0.04245
+      },
+      "manual_review": {
+        "count": 425,
+        "share": 0.02125,
+        "fraud_rate": 0.115294
+      },
+      "reject": {
+        "count": 132,
+        "share": 0.0066,
+        "fraud_rate": 0.325758
+      }
+    },
+    "incumbent_comparison": {
+      "incumbent_total_cost": 244656.6,
+      "incumbent_leaked_fraud_loss": 184380.0,
+      "incremental_net_savings": 12559.3,
+      "incremental_savings_pct": 5.13,
+      "bootstrap": {
+        "ci95_low": 2506.64,
+        "ci95_high": 23067.85,
+        "p_value_one_sided": 0.008,
+        "n_boot": 500
+      }
+    }
+  },
+  "gmsc_real_byom_http_e2e": {
+    "dataset": "gmsc (10k real rows trained -> BYOM manifest served)",
+    "http_200_status": 200,
+    "http_replay_header": "true",
+    "http_409_conflict": 409,
+    "http_401_revoked_jwt": 401,
+    "outcome_events_reconciliation": {
+      "n_events": 3,
+      "n_decisions_with_events": 1,
+      "n_net_fraud": 0,
+      "net_fraud_rate": 0.0,
+      "net_fraud_loss": 0.0
+    },
+    "exact_zero_net_loss_match": true
+  }
+}
