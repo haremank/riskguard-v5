@@ -4,7 +4,7 @@
 
 ![License: MIT](https://img.shields.io/badge/License-MIT-green.svg) ![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg) ![Version](https://img.shields.io/badge/version-7.2.1-0f172a.svg) [![RiskGuard CI](https://github.com/haremank/riskguard-v5/actions/workflows/ci.yml/badge.svg)](https://github.com/haremank/riskguard-v5/actions/workflows/ci.yml) [![PG16 Concurrency](https://github.com/haremank/riskguard-v5/actions/workflows/ci-pg16-concurrency.yml/badge.svg)](https://github.com/haremank/riskguard-v5/actions/workflows/ci-pg16-concurrency.yml)
 
-[中文文档](README.zh-CN.md) · [Interactive Demo Report](docs/demo_report.html) · [Portfolio Summary](docs/PORTFOLIO_EXEC_SUMMARY.md) · [Case Study](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) · [ECOA/LDA Memo](docs/ECOA_LDA_MEMO.md) · [Failure Gallery](docs/FAILURE_GALLERY.md) · [Show HN Kit](docs/SHOW_HN_LAUNCH_KIT.md) · [MIT](LICENSE)
+[中文文档](README.zh-CN.md) · [Visual Explainer (Live)](https://haremank.github.io/riskguard-v5/) · [Static Demo](docs/demo_report.html) · [Portfolio Summary](docs/PORTFOLIO_EXEC_SUMMARY.md) · [Case Study](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) · [ECOA/LDA Memo](docs/ECOA_LDA_MEMO.md) · [Failure Gallery](docs/FAILURE_GALLERY.md) · [Show HN Kit](docs/SHOW_HN_LAUNCH_KIT.md) · [MIT](LICENSE)
 
 ---
 
@@ -64,6 +64,8 @@ flowchart LR
 
 ![M7 Model Comparison](docs/assets/fig1_m7_model_comparison.png)
 ![Mondrian vs Marginal Conformal Coverage](docs/assets/fig2_mondrian_vs_marginal.png)
+![M7 Funnel and Friction Sensitivity](docs/assets/fig3_m7_funnel_and_friction.png)
+![Fairness and Drift Audit](docs/assets/fig4_fairness_and_drift.png)
 
 ---
 
@@ -108,7 +110,7 @@ Additional **non-core reference modules** are retained cleanly in-tree (zero sid
 - [docs/USAGE_AND_CLI_GUIDE.md](docs/USAGE_AND_CLI_GUIDE.md) — Full `riskguard` CLI reference
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/BUSINESS_LOGIC_AND_RULES_GUIDE.md](docs/BUSINESS_LOGIC_AND_RULES_GUIDE.md) · [docs/METRICS_SPEC.md](docs/METRICS_SPEC.md) · [docs/RISK_COMMITTEE_MEMO.md](docs/RISK_COMMITTEE_MEMO.md)
 - ADRs: [001](docs/adr/ADR-001-no-llm-on-realtime-gateway.md) · [002](docs/adr/ADR-002-cost-ratio-grid-and-delayed-labels.md) · [003](docs/adr/ADR-003-sqlite-wal-lease-and-single-writer.md) · [004](docs/adr/ADR-004-ui-svg-vs-echarts-and-no-dbos.md) · [005](docs/adr/ADR-005-label-shift-vs-covariate-cp-and-ecoa-lda.md) · [006](docs/adr/ADR-006-universal-dataset-contracts-and-domain-separation.md)
-- Quality gates: [scripts/check_doc_script_sync.py](scripts/check_doc_script_sync.py) · [scripts/publish_audit.py](scripts/publish_audit.py)
+- Quality gates: [scripts/check_doc_script_sync.py](scripts/check_doc_script_sync.py) · [scripts/publish_audit.py](scripts/publish_audit.py) · [scripts/build_explainer.py](scripts/build_explainer.py) · [docs/visual-explainer/SKILL.md](docs/visual-explainer/SKILL.md)
 
 ## Verification
 

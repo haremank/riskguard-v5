@@ -4,7 +4,7 @@
 
 [![RiskGuard CI](https://github.com/haremank/riskguard-v5/actions/workflows/ci.yml/badge.svg)](https://github.com/haremank/riskguard-v5/actions/workflows/ci.yml) [![PG16 Concurrency](https://github.com/haremank/riskguard-v5/actions/workflows/ci-pg16-concurrency.yml/badge.svg)](https://github.com/haremank/riskguard-v5/actions/workflows/ci-pg16-concurrency.yml)
 
-[English README](README.md) · [静态交互报告](docs/demo_report.html) · [作品集速览](docs/PORTFOLIO_EXEC_SUMMARY.md) · [架构说明](docs/ARCHITECTURE.zh-CN.md) · [ECOA/LDA 备忘录](docs/ECOA_LDA_MEMO.md) · [案例长文](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) · [失败案例库](docs/FAILURE_GALLERY.md) · [25 行接入示例](examples/custom_model_wrap.py) · [CLI 手册](docs/USAGE_AND_CLI_GUIDE.md) · [MIT 协议](LICENSE)
+[English README](README.md) · [在线可视化解读页](https://haremank.github.io/riskguard-v5/) · [静态合成 Demo](docs/demo_report.html) · [作品集速览](docs/PORTFOLIO_EXEC_SUMMARY.md) · [架构说明](docs/ARCHITECTURE.zh-CN.md) · [ECOA/LDA 备忘录](docs/ECOA_LDA_MEMO.md) · [案例长文](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) · [失败案例库](docs/FAILURE_GALLERY.md) · [25 行接入示例](examples/custom_model_wrap.py) · [CLI 手册](docs/USAGE_AND_CLI_GUIDE.md) · [MIT 协议](LICENSE)
 
 ---
 
@@ -51,6 +51,8 @@ flowchart LR
 
 ![M7 模型对比](docs/assets/fig1_m7_model_comparison.png)
 ![Mondrian vs Marginal 共形覆盖率](docs/assets/fig2_mondrian_vs_marginal.png)
+![M7 开户漏斗与摩擦敏感性](docs/assets/fig3_m7_funnel_and_friction.png)
+![M7 公平性与漂移监控](docs/assets/fig4_fairness_and_drift.png)
 
 1. **规则引擎双路径彻底对齐**：[zen_rules.py](src/riskguard/gateway/zen_rules.py) 与 [decision_core.py](src/riskguard/gateway/decision_core.py) 共享拓扑排序、`expires_at` TTL（非法 TTL Fail-Closed）、`canary` 路由键缺失 Fail-Closed 与 `shadow` 隔离；差分测试逐笔校验 0 不一致。
 2. **诚实口径防自嗨**：`Dollar-CRC` 默认 `min_positives=50`，自动标注 `UNDERPOWERED` / `DEGENERATE_ALL_REJECT`（杜绝 `0%` 放行还标 `budget_satisfied=true`）；`WeightedMondrianCP` 暴露 `raw_ess_warning`（`M7` 原始 `ESS=0.0148`）。

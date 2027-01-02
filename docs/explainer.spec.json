@@ -1,0 +1,196 @@
+{
+  "brand": "RiskGuard",
+  "version": "v7.2.1",
+  "title": "RiskGuard v7.2.1 — 一眼看懂风控安全带与财务刹车",
+  "hero": {
+    "headline": "给风控 AI 装上「安全带 + 财务刹车 + 执法记录仪」",
+    "subtitle": "模型本身决定准不准；RiskGuard 解决的是模型上线后最容易翻车的 5 件事——不偷看未来考卷、按金额卡住坏账预算、线上线下规则不打架、砍掉又慢又误杀的大模型热路径，以及每笔拒付追偿都有删不掉的账本。",
+    "links": [
+      {"label": "GitHub 仓库", "href": "https://github.com/haremank/riskguard-v5", "cls": ""},
+      {"label": "RiskGuard CI ✓", "href": "https://github.com/haremank/riskguard-v5/actions/workflows/ci.yml", "cls": "chip-green"},
+      {"label": "PG16 并发 CI ✓", "href": "https://github.com/haremank/riskguard-v5/actions/workflows/ci-pg16-concurrency.yml", "cls": "chip-green"},
+      {"label": "失败案例库", "href": "https://github.com/haremank/riskguard-v5/blob/main/docs/FAILURE_GALLERY.md", "cls": ""},
+      {"label": "英文 README", "href": "https://github.com/haremank/riskguard-v5/blob/main/README.md", "cls": ""}
+    ]
+  },
+  "refs": {
+    "m6_net_saved": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.riskguard_tiered.net_savings_vs_approve_all", "fmt": "usd0"},
+    "m6_net_pct": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.riskguard_tiered.net_savings_pct", "fmt": "raw_pct1"},
+    "m6_base_loss": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.baseline_approve_all.fraud_loss", "fmt": "usd0"},
+    "m6_inc_saved": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.incumbent_comparison.incremental_net_savings", "fmt": "usd0"},
+    "m6_inc_pct": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.incumbent_comparison.incremental_savings_pct", "fmt": "raw_pct1"},
+    "m6_inc_ci_lo": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.incumbent_comparison.bootstrap.ci95_low", "fmt": "usd0"},
+    "m6_inc_ci_hi": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.incumbent_comparison.bootstrap.ci95_high", "fmt": "usd0"},
+    "m6_inc_p": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.incumbent_comparison.bootstrap.p_value_one_sided", "fmt": "f3"},
+    "m6_share_app": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.tiers.approve.share", "fmt": "pct1"},
+    "m6_share_step": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.tiers.step_up_cap.share", "fmt": "pct1"},
+    "m6_share_rev": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.tiers.manual_review.share", "fmt": "pct1"},
+    "m6_share_rej": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.tiers.reject.share", "fmt": "pct1"},
+    "m6_rate_app": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.tiers.approve.fraud_rate", "fmt": "pct2"},
+    "m6_rate_rej": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.tiers.reject.fraud_rate", "fmt": "pct2"},
+    "m6_sens": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.sensitivity_3x3"},
+    "m6_n": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "baf_m6_real_shadow_pnl.n_rows", "fmt": "int"},
+    "cfpb_n": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.splits.n_total", "fmt": "int"},
+    "cfpb_oot": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.splits.n_oot", "fmt": "int"},
+    "cfpb_tab": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.arms.tabular_only.oot_roc_auc", "fmt": "f4"},
+    "cfpb_txt": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.arms.text_only_tfidf_lr.oot_roc_auc", "fmt": "f4"},
+    "cfpb_fus": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.arms.tabular_plus_text_fusion.oot_roc_auc", "fmt": "f4"},
+    "cfpb_llm": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.arms.live_llm_arm"},
+    "cfpb_d_tab": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.fusion_vs_tabular_bootstrap.delta_roc_auc", "fmt": "signed_f4"},
+    "cfpb_d_tab_p": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.fusion_vs_tabular_bootstrap.p_value_one_sided", "fmt": "f3"},
+    "cfpb_d_txt": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.fusion_vs_text_only_bootstrap.delta_roc_auc", "fmt": "signed_f4"},
+    "cfpb_d_txt_p": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "cfpb_real_text_ablation.fusion_vs_text_only_bootstrap.p_value_one_sided", "fmt": "f3"},
+    "gmsc_net_loss": {"file": "reports/v72_real_data_benchmarks.json", "json_path": "gmsc_real_byom_http_e2e.outcome_events_reconciliation.net_fraud_loss", "fmt": "usd2"},
+    "m7_n": {"file": "reports/m7_blind_test_result.json", "json_path": "n_rows_m7", "fmt": "int"},
+    "m7_mond_c1": {"file": "reports/m7_blind_test_result.json", "json_path": "conformal_m7.mondrian.class1_coverage", "fmt": "pct1"},
+    "m7_marg_c1": {"file": "reports/m7_blind_test_result.json", "json_path": "conformal_m7.marginal.class1_coverage", "fmt": "pct1"},
+    "m7_fpr_ratio": {"file": "reports/m7_blind_test_result.json", "json_path": "fairness_m7.champion_no_age_at_5pct_fpr.fpr_ratio_50plus_over_under50", "fmt": "f3"},
+    "llm_p50_kern": {"file": "reports/v22_m7_ab_benchmark_live.json", "json_path": "arm_a_linear_gateway.latency_p50_ms", "fmt": "ms3"},
+    "llm_p95_b": {"file": "reports/v22_m7_ab_benchmark_live.json", "json_path": "arm_b_gray_zone_loop.latency_p95_ms", "fmt": "ms2"},
+    "llm_fpr": {"file": "reports/v22_m7_ab_benchmark_live.json", "json_path": "live_llm_diagnostics.borderline_relaxation_audit.raw_llm_skeptic.fpr", "fmt": "pct1"},
+    "llm_fp": {"file": "reports/v22_m7_ab_benchmark_live.json", "json_path": "live_llm_diagnostics.borderline_relaxation_audit.raw_llm_skeptic.fp", "fmt": "int"},
+    "llm_tp": {"file": "reports/v22_m7_ab_benchmark_live.json", "json_path": "live_llm_diagnostics.borderline_relaxation_audit.raw_llm_skeptic.tp", "fmt": "int"},
+    "llm_n": {"file": "reports/v22_m7_ab_benchmark_live.json", "json_path": "live_llm_diagnostics.borderline_relaxation_audit.raw_llm_skeptic.n", "fmt": "int"},
+    "ieee_aci_leak": {"file": "reports/v7_upgrades_benchmarks.json", "json_path": "ieee_cis_v7.censored_delayed_aci_m5.overall_dollar_leakage_rate", "fmt": "pct2"},
+    "ieee_aci_app": {"file": "reports/v7_upgrades_benchmarks.json", "json_path": "ieee_cis_v7.censored_delayed_aci_m5.overall_auto_approve_rate", "fmt": "pct2"},
+    "ieee_censored": {"file": "reports/v7_upgrades_benchmarks.json", "json_path": "ieee_cis_v7.censored_delayed_aci_m5.censored_fraud_events_unobserved", "fmt": "int"},
+    "acp_raw_ess": {"file": "reports/v23_adaptive_cp_m7.json", "json_path": "density_ratio_ess_audit.raw_ess_ratio", "fmt": "f4"},
+    "acp_mode": {"file": "reports/v23_adaptive_cp_m7.json", "json_path": "density_ratio_ess_audit.fallback_mode"},
+    "acp_wc1": {"file": "reports/v23_adaptive_cp_m7.json", "json_path": "weighted_mondrian_on_m7.class1_coverage", "fmt": "pct2"}
+  },
+  "before_after": {
+    "before": {
+      "title": "没装 RiskGuard（常见翻车状态）",
+      "body": "全放行在 BAF M6 沙盒要亏 {{ref:m6_base_loss}}；直接上常规共形预测会漏光骗子（覆盖率 {{ref:m7_marg_c1}}）；把大模型放进实时闸门会误杀 {{ref:llm_fpr}} 好人、延迟飙到 {{ref:llm_p95_b}}。"
+    },
+    "after": {
+      "title": "装上 RiskGuard 后（分层控风险 + 全留痕）",
+      "body": "实时闸门保持 0 大模型（纯评分 {{ref:llm_p50_kern}}）；BAF M6 沙盒净省 {{ref:m6_net_saved}}（{{ref:m6_net_pct}}），比旧基线再多省 {{ref:m6_inc_saved}}（{{ref:m6_inc_pct}}）；骗子覆盖率守在 {{ref:m7_mond_c1}}。"
+    }
+  },
+  "kpis": [
+    {
+      "id": "latency",
+      "label": "实时评分速度（0 大模型）",
+      "value_ref": "llm_p50_kern",
+      "tone": "ok",
+      "badge": "热路径 0-LLM",
+      "plain_desc": "刷卡/申请进来瞬间就能打完分，不卡用户、不被大模型慢响应拖垮。",
+      "tech_note": "进程内评分核 p50；FastAPI+SQLite 端到端 p50=12.88ms / p99=24.75ms。",
+      "receipt_refs": ["llm_p50_kern", "llm_p95_b"]
+    },
+    {
+      "id": "pnl_inc",
+      "label": "较旧基线增量净省（沙盒）",
+      "value_ref": "m6_inc_saved",
+      "tone": "ok",
+      "badge": "95% CI [{{ref:m6_inc_ci_lo}}, {{ref:m6_inc_ci_hi}}]",
+      "plain_desc": "在 {{ref:m6_n}} 笔 BAF M6 沙盒回放中，叠加规则比纯模型再省 {{ref:m6_inc_pct}}。",
+      "tech_note": "IN_SANDBOX_ESTIMATE，假设单价（无真实交易金额），M7 盲测未触碰；p={{ref:m6_inc_p}}。",
+      "receipt_refs": ["m6_inc_saved", "m6_inc_ci_lo", "m6_inc_ci_hi", "m6_inc_p"]
+    },
+    {
+      "id": "ieee_aci",
+      "label": "IEEE-CIS 动态刹车漏损率",
+      "value_ref": "ieee_aci_leak",
+      "tone": "ok",
+      "badge": "目标 ≤ 15%（已达标）",
+      "plain_desc": "自动放行 {{ref:ieee_aci_app}} 正常交易，同时扛住 {{ref:ieee_censored}} 笔迟到拒付。",
+      "tech_note": "Censored Delayed-ACI（α=0.15），静态 Dollar-CRC 在同集超支。",
+      "receipt_refs": ["ieee_aci_leak", "ieee_aci_app", "ieee_censored"]
+    },
+    {
+      "id": "ess_guard",
+      "label": "极端漂移自动刹车状态",
+      "value_ref": "acp_mode",
+      "tone": "warn",
+      "badge": "raw ESS={{ref:acp_raw_ess}}",
+      "plain_desc": "发现现实世界分布大变时，拒绝用数学截断伪装恢复，老实退回保守模式。",
+      "tech_note": "M7 触发 raw_ess_ratio < 0.05 硬守卫，退回无加权 {{ref:acp_wc1}}（原误导性 89.99% 已废弃）。",
+      "receipt_refs": ["acp_mode", "acp_raw_ess", "acp_wc1"]
+    }
+  ],
+  "architecture": {
+    "layers": [
+      {
+        "plain_title": "安检门 & 考卷封条",
+        "plain_desc": "检查数据脏不脏，给未来测试集贴数字封条，防止调参数偷看答案。",
+        "metric": "M7 盲测锁 {{ref:m7_n}} 笔",
+        "tech_note": "DatasetManifest + TemporalSplitter + BlindLockGuard SHA-256 哈希链账本。"
+      },
+      {
+        "plain_title": "财务刹车 & 警报器",
+        "plain_desc": "按“最多允许亏多少钱”动态算阈值；世界大变时自动保守收紧。",
+        "metric": "覆盖 {{ref:m7_mond_c1}} vs 常规 {{ref:m7_marg_c1}}",
+        "tech_note": "Mondrian CP + Dollar-CRC + Delayed-ACI + raw_ess<0.05 硬守卫。"
+      },
+      {
+        "plain_title": "无人自动闸门（0 大模型）",
+        "plain_desc": "毫秒级分 4 档：直接放行 / 加验证降额 / 转人工 / 直接拒绝。",
+        "metric": "放行 {{ref:m6_share_app}} · 拒件 {{ref:m6_share_rej}}",
+        "tech_note": "GoRules ZenEngine == decision_core（0 差异）；欺诈率 approve {{ref:m6_rate_app}} vs reject {{ref:m6_rate_rej}}。"
+      },
+      {
+        "plain_title": "人工室 + 死账本",
+        "plain_desc": "大模型实习生只整理疑难材料；拒付/追偿全记进删不掉的账本。",
+        "metric": "对账净损示例 {{ref:gmsc_net_loss}}",
+        "tech_note": "仅 manual_review ({{ref:m6_share_rev}}) 走受限 Verifier；outcome_events 不可变触发器 + SQL CTE 对账。",
+        "is_async": true
+      }
+    ],
+    "trace_notes": {
+      "all": "当前显示完整 4 层流水线。点上方任意按钮，看一笔申请怎么走完安检。",
+      "good": "正常客户申请 $5,000：经过第 1–3 层瞬间打分放行（纯核 {{ref:llm_p50_kern}}），根本不会惊动第 4 层人工室和大模型。",
+      "gray": "半夜可疑申请：第 3 层把它拦进「转人工」（占比 {{ref:m6_share_rev}}，加验证占比 {{ref:m6_share_step}}），第 4 层大模型仅帮忙整理材料、由人拍板，所有流水写死进账本。"
+    },
+    "hot_boundary": "铁律边界：第 1–3 层实时热路径严禁调用大模型（0-LLM）；第 4 层异步复核与账本永远只追加、不篡改。"
+  },
+  "evidence_panels": {
+    "text_ablation": {
+      "title": "真实投诉文本（{{ref:cfpb_n}} 条）大幅提分，但融合相比纯文本未达显著",
+      "subtitle": "CFPB CC0-1.0 公开脱敏投诉按日期严格无重叠切分（OOT {{ref:cfpb_oot}} 条），已剔除事后字段 timely_response。较纯表格 {{ref:cfpb_d_tab}}（p={{ref:cfpb_d_tab_p}}），较纯文本 {{ref:cfpb_d_txt}}（p={{ref:cfpb_d_txt_p}}，诚实说明文本主导）。",
+      "max_val": 1.0,
+      "bars": [
+        {"label": "仅看表格特征（Tabular Only）", "value_ref": "cfpb_tab", "fmt": "f4", "color": "#64748b", "note": "OHE + LR，基线参考。"},
+        {"label": "仅看投诉文本（TF-IDF + LR）", "value_ref": "cfpb_txt", "fmt": "f4", "color": "#0072b2", "note": "< 0.90 证明是真实难题，不是合成模板作弊（合成曾虚高 1.0000）。"},
+        {"label": "表格 + 文本融合（Fusion）", "value_ref": "cfpb_fus", "fmt": "f4", "color": "#009e73", "note": "相对纯文本 Δ={{ref:cfpb_d_txt}}，p={{ref:cfpb_d_txt_p}}（未达 0.05 显著）。"},
+        {"label": "在线大模型对照（Live-LLM）", "value_ref": "cfpb_llm", "note": "本地 LLM 端点离线时严禁编造数字，诚实标记跳过。"}
+      ],
+      "receipt_refs": ["cfpb_tab", "cfpb_txt", "cfpb_fus", "cfpb_llm", "cfpb_d_tab", "cfpb_d_txt", "cfpb_d_txt_p"]
+    },
+    "heatmap": {
+      "title": "3×3 盈利边界：9 种假设下都赢旧基线，极端流失角相对全放行转负",
+      "subtitle": "不藏在滑块后面，9 个离散情景全部摊开看清。切换顶部胶囊对比不同基准。",
+      "cells_ref": "m6_sens"
+    }
+  },
+  "failure_cards": [
+    {
+      "title": "翻车 1：让大模型直接当热路径否决官",
+      "tried": "在 M7 {{ref:llm_n}} 笔临界申请上真调大模型逐笔复核。",
+      "result": "抓住 {{ref:llm_tp}} 个骗子，却误杀 {{ref:llm_fp}} 个好人（误杀率 {{ref:llm_fpr}}），延迟飙到 {{ref:llm_p95_b}}。",
+      "decision": "实时闸门永久 0-LLM；大模型只准在人工室整理材料。",
+      "receipt_refs": ["llm_n", "llm_tp", "llm_fp", "llm_fpr", "llm_p95_b"]
+    },
+    {
+      "title": "翻车 2：直接套用常规共形预测",
+      "tried": "在极度不平衡的欺诈数据上直接用 Marginal CP。",
+      "result": "总体覆盖率看着达标，但少数类骗子覆盖率直接坍塌到 {{ref:m7_marg_c1}}。",
+      "decision": "强制改成按类分别校准的 Mondrian CP（恢复至 {{ref:m7_mond_c1}}）。",
+      "receipt_refs": ["m7_marg_c1", "m7_mond_c1"]
+    },
+    {
+      "title": "翻车 3：用权重截断掩盖严重漂移",
+      "tried": "面对分布大变，早期把密度比截断在 [0.2, 5.0] 试图拉回覆盖率。",
+      "result": "截断前原始有效样本量仅 {{ref:acp_raw_ess}}，表面恢复其实在掩盖失灵。",
+      "decision": "新增 raw_ess<0.05 硬守卫，自动退回 {{ref:acp_mode}}（{{ref:acp_wc1}}）。",
+      "receipt_refs": ["acp_raw_ess", "acp_mode", "acp_wc1"]
+    }
+  ],
+  "boundaries": [
+    "运行时存储：线上网关 api.py 目前使用单机 SQLite WAL + 不可变触发器；PostgreSQL 16 已在 CI 独立通过 8-worker SKIP LOCKED 并发验证，但尚未替换网关数据访问层。",
+    "真实文本在线 LLM 对照：CFPB 语料上的 Live-LLM 臂当前状态为 {{ref:cfpb_llm}}（本地端点离线）。",
+    "公平性合规红线：BAF M7 上 50+ vs <50 的误杀率比值约为 {{ref:m7_fpr_ratio}}（主因基线欺诈率 3.04 倍差异），生产严禁按年龄分群设阈值；全量自动拒件前须外部法务书面 ECOA/Reg B 签核。",
+    "金额假设边界：BAF M6 沙盒不包含真实交易金额（使用假设单价回放），最终商业 ROI 需在机构真实 Shadow 流量跑满成熟标签期确认。"
+  ]
+}

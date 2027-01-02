@@ -28,8 +28,9 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("secret_aws_key", re.compile(r"\bAKIA[0-9A-Z]{16}")),
     ("secret_private_key", re.compile(r"BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY")),
     ("secret_jwt_blob", re.compile(r"\beyJ[A-Za-z0-9_-]{12,}\.eyJ[A-Za-z0-9_-]{12,}\.")),
-    ("local_win_path", re.compile(r"(?i)[A-Z]:\\\\?(?:Users|Antigravity)\\\\?[A-Za-z0-9_.-]+")),
-    ("file_uri", re.compile(r"file:///[A-Za-z]:/")),
+    ("local_win_path", re.compile(r"(?i)(?<![A-Za-z0-9])[A-Z]:\\\\?(?:Users|Antigravity|work|home|dev|tmp|repos|projects)\\\\?[A-Za-z0-9_.-]+")),
+    ("local_unix_path", re.compile(r"(?<![A-Za-z0-9:/])/(?:Users|home|mnt/[a-z])/[A-Za-z0-9_.-]+")),
+    ("file_uri", re.compile(r"(?i)file:///(?:[A-Za-z]:/|(?:Users|home|mnt)/)")),
     ("personal_domain", re.compile(r"(?i)haremank\.com")),
     ("local_proxy_ref", re.compile(r"(?i)\bzcode-proxy\b|127\.0\.0\.1:8687")),
     ("private_email", re.compile(r"(?i)\b[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com\b|example\.com\b|example\.org\b)[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")),
@@ -55,15 +56,27 @@ def scan_dir(root: Path, *, allow_self: bool = True) -> list[str]:
             findings.append(f"TOO_LARGE({size}B) {rel}")
             continue
         try:
-            txt = p.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+            raw = p.read_bytes()
+        except OSError as exc:
+            findings.append(f"READ_ERROR {rel}: {exc}")
+            continue
+        if b"\x00" in raw[:4096]:
+            continue
+        try:
+            txt = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            findings.append(f"NON_UTF8_TEXT {rel}: {exc}")
             continue
         for label, rx in PATTERNS:
             for m in rx.finditer(txt):
                 findings.append(f"{label} {rel}: {m.group(0)[:48]!r}")
-                if len(findings) >= 100:
-                    return findings
-    # Check git author/committer emails if it's a git repo
+                if len(findings) >= 200:
+                    break
+            if len(findings) >= 200:
+                break
+        if len(findings) >= 200:
+            break
+    # Always check git author/committer emails even if file findings hit the cap
     if (root / ".git").exists():
         try:
             emails = subprocess.check_output(
