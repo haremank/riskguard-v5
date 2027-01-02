@@ -1,74 +1,85 @@
 {
-  "generated_at": "2027-01-02T07:43:41.425402+00:00",
-  "version": "v7.2.0",
+  "generated_at": "2027-01-02T07:57:07.412493+00:00",
+  "version": "v7.2.1",
   "m7_touched": false,
   "cfpb_real_text_ablation": {
     "dataset": "mexwell/bank-and-credit-card-complaints (CC0-1.0)",
     "data_regime": "REAL_DEIDENTIFIED_PUBLIC_TEXT_CAUSAL_OOT",
+    "excluded_post_outcome_cols": [
+      "timely_response"
+    ],
+    "strict_disjoint_dates": true,
     "target": "company_response_to_consumer == 'Closed with monetary relief'",
     "date_range": {
       "train_min": "2015-03-19",
-      "train_max": "2016-07-13",
+      "train_max": "2016-07-12",
       "cal_min": "2016-07-13",
-      "cal_max": "2016-11-01",
+      "cal_max": "2016-10-31",
       "oot_min": "2016-11-01",
       "oot_max": "2017-04-04"
     },
     "splits": {
       "n_total": 31293,
-      "n_train": 18775,
-      "n_cal": 6259,
-      "n_oot": 6259,
-      "oot_positives": 1518,
-      "oot_pos_rate": 0.242531
+      "n_train": 18731,
+      "n_cal": 6248,
+      "n_oot": 6314,
+      "oot_positives": 1533,
+      "oot_pos_rate": 0.242794
     },
     "arms": {
       "tabular_only": {
         "model": "tabular_only_ohe_lr",
-        "oot_roc_auc": 0.688495,
-        "oot_pr_auc": 0.416746,
-        "oot_ece_15bin": 0.024372,
-        "mondrian_y1_coverage": 0.9104,
-        "mondrian_y0_coverage": 0.9437,
-        "gray_zone_rate": 0.6862
+        "oot_roc_auc": 0.68968,
+        "oot_pr_auc": 0.417847,
+        "oot_ece_15bin": 0.026212,
+        "mondrian_y1_coverage": 0.908,
+        "mondrian_y0_coverage": 0.946,
+        "gray_zone_rate": 0.6889
       },
       "text_only_tfidf_lr": {
         "model": "text_only_tfidf_lr",
-        "oot_roc_auc": 0.78749,
-        "oot_pr_auc": 0.526118,
-        "oot_ece_15bin": 0.030327,
-        "mondrian_y1_coverage": 0.9124,
-        "mondrian_y0_coverage": 0.9395,
-        "gray_zone_rate": 0.5253
+        "oot_roc_auc": 0.789039,
+        "oot_pr_auc": 0.527116,
+        "oot_ece_15bin": 0.031855,
+        "mondrian_y1_coverage": 0.9198,
+        "mondrian_y0_coverage": 0.9406,
+        "gray_zone_rate": 0.5345
       },
       "tabular_plus_text_fusion": {
         "model": "tabular_plus_text_tfidf_lr",
-        "oot_roc_auc": 0.790699,
-        "oot_pr_auc": 0.534771,
-        "oot_ece_15bin": 0.022266,
-        "mondrian_y1_coverage": 0.9157,
-        "mondrian_y0_coverage": 0.9454,
-        "gray_zone_rate": 0.5258
+        "oot_roc_auc": 0.792264,
+        "oot_pr_auc": 0.535497,
+        "oot_ece_15bin": 0.021096,
+        "mondrian_y1_coverage": 0.9119,
+        "mondrian_y0_coverage": 0.9448,
+        "gray_zone_rate": 0.5226
       },
       "live_llm_arm": "SKIPPED_LOCAL_ENDPOINT_OFFLINE"
     },
     "non_trivial_text_check": {
       "tfidf_roc_below_0_90": true,
-      "tfidf_oot_roc": 0.78749,
+      "tfidf_oot_roc": 0.789039,
       "note": "Contrast with synthetic template benchmark where TF-IDF hit ROC=1.0000."
     },
     "fusion_vs_tabular_bootstrap": {
-      "delta_roc_auc": 0.102203,
-      "ci95_low": 0.09031,
-      "ci95_high": 0.113233,
-      "p_value_one_sided": 0.0,
-      "n_boot": 200
+      "delta_roc_auc": 0.102584,
+      "ci95_low": 0.09166,
+      "ci95_high": 0.114492,
+      "p_value_one_sided": 0.000999,
+      "n_boot": 1000
     },
-    "runtime_sec": 11.23
+    "fusion_vs_text_only_bootstrap": {
+      "delta_roc_auc": 0.003225,
+      "ci95_low": -0.002784,
+      "ci95_high": 0.009203,
+      "p_value_one_sided": 0.14985,
+      "n_boot": 1000
+    },
+    "runtime_sec": 19.48
   },
   "baf_m6_real_shadow_pnl": {
-    "data_split": "BAF_M6_SANDBOX_SUBSAMPLE_20000 (M7 UNTOUCHED)",
-    "incumbent_definition": "champion_only_no_rules",
+    "data_split": "BAF_M6_SANDBOX_SUBSAMPLE_20000 (IN_SANDBOX_ESTIMATE, M7 UNTOUCHED)",
+    "incumbent_definition": "champion_only_no_rules (shared policy thresholds; in-sandbox comparison)",
     "challenger_definition": "policy-m6-v2 (challenger + enabled YAML rules)",
     "n_rows": 20000,
     "n_fraud": 263,
@@ -99,10 +110,11 @@
       "net_savings_vs_approve_all": 83502.7,
       "net_savings_pct": 26.46,
       "bootstrap": {
-        "ci95_low": 62741.33,
-        "ci95_high": 105444.59,
-        "p_value_one_sided": 0.0,
-        "n_boot": 500
+        "ci95_low": 69435.42,
+        "ci95_high": 98648.98,
+        "p_value_one_sided": 0.001996,
+        "n_boot": 500,
+        "stratified": true
       }
     },
     "tiers": {
@@ -133,25 +145,109 @@
       "incremental_net_savings": 12559.3,
       "incremental_savings_pct": 5.13,
       "bootstrap": {
-        "ci95_low": 2506.64,
-        "ci95_high": 23067.85,
-        "p_value_one_sided": 0.008,
-        "n_boot": 500
+        "ci95_low": 3024.07,
+        "ci95_high": 22724.79,
+        "p_value_one_sided": 0.007984,
+        "n_boot": 500,
+        "stratified": true
       }
-    }
+    },
+    "sensitivity_3x3": [
+      {
+        "step_up_good_dropout": 0.08,
+        "step_up_fraud_deterrence": 0.0,
+        "net_savings_vs_approve_all": 50322.7,
+        "incremental_vs_incumbent": 20119.3,
+        "inc_ci95_low": 6386.24,
+        "inc_ci95_high": 33861.58
+      },
+      {
+        "step_up_good_dropout": 0.08,
+        "step_up_fraud_deterrence": 0.2,
+        "net_savings_vs_approve_all": 69282.7,
+        "incremental_vs_incumbent": 15799.3,
+        "inc_ci95_low": 3278.96,
+        "inc_ci95_high": 27759.06
+      },
+      {
+        "step_up_good_dropout": 0.08,
+        "step_up_fraud_deterrence": 0.35,
+        "net_savings_vs_approve_all": 83502.7,
+        "incremental_vs_incumbent": 12559.3,
+        "inc_ci95_low": 2268.25,
+        "inc_ci95_high": 23266.52
+      },
+      {
+        "step_up_good_dropout": 0.15,
+        "step_up_fraud_deterrence": 0.0,
+        "net_savings_vs_approve_all": 27869.5,
+        "incremental_vs_incumbent": 27414.7,
+        "inc_ci95_low": 13593.75,
+        "inc_ci95_high": 41616.66
+      },
+      {
+        "step_up_good_dropout": 0.15,
+        "step_up_fraud_deterrence": 0.2,
+        "net_savings_vs_approve_all": 46829.5,
+        "incremental_vs_incumbent": 23094.7,
+        "inc_ci95_low": 11440.27,
+        "inc_ci95_high": 35458.66
+      },
+      {
+        "step_up_good_dropout": 0.15,
+        "step_up_fraud_deterrence": 0.35,
+        "net_savings_vs_approve_all": 61049.5,
+        "incremental_vs_incumbent": 19854.7,
+        "inc_ci95_low": 10046.55,
+        "inc_ci95_high": 31197.22
+      },
+      {
+        "step_up_good_dropout": 0.25,
+        "step_up_fraud_deterrence": 0.0,
+        "net_savings_vs_approve_all": -4206.5,
+        "incremental_vs_incumbent": 37836.7,
+        "inc_ci95_low": 23895.83,
+        "inc_ci95_high": 52870.71
+      },
+      {
+        "step_up_good_dropout": 0.25,
+        "step_up_fraud_deterrence": 0.2,
+        "net_savings_vs_approve_all": 14753.5,
+        "incremental_vs_incumbent": 33516.7,
+        "inc_ci95_low": 22674.92,
+        "inc_ci95_high": 46816.59
+      },
+      {
+        "step_up_good_dropout": 0.25,
+        "step_up_fraud_deterrence": 0.35,
+        "net_savings_vs_approve_all": 28973.5,
+        "incremental_vs_incumbent": 30276.7,
+        "inc_ci95_low": 20802.33,
+        "inc_ci95_high": 42348.63
+      }
+    ]
   },
   "gmsc_real_byom_http_e2e": {
-    "dataset": "gmsc (10k real rows trained -> BYOM manifest served)",
+    "dataset": "gmsc (10k real rows trained -> held-out row #10000 served via BYOM manifest)",
     "http_200_status": 200,
     "http_replay_header": "true",
+    "first_and_replay_schema_match": true,
     "http_409_conflict": 409,
     "http_401_revoked_jwt": 401,
+    "http_503_legacy_route_fail_closed": 503,
+    "outcome_events_http_codes": [
+      200,
+      200,
+      200
+    ],
     "outcome_events_reconciliation": {
       "n_events": 3,
       "n_decisions_with_events": 1,
       "n_net_fraud": 0,
       "net_fraud_rate": 0.0,
-      "net_fraud_loss": 0.0
+      "net_fraud_loss": 0.0,
+      "raw_signed_net_loss": 0.0,
+      "over_reversed_decisions_count": 0
     },
     "exact_zero_net_loss_match": true
   }

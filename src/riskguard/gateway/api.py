@@ -517,6 +517,8 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
 
         mode, _ = c.read_kill_switch()
         rule_cfg = c.read_rules()
+        if c.champion is None or c.challenger is None:
+            raise HTTPException(status_code=503, detail="DEFAULT_MODELS_NOT_CONFIGURED")
 
         # Synchronous Shadow Logging: always compute Champion score & Challenger probability for audit!
         champ_res = c.champion.predict_single(transformed, top_k_reasons=3)
@@ -1153,43 +1155,77 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         if not math.isfinite(req.delta_loss_amount):
             raise HTTPException(status_code=422, detail="delta_loss_amount must be finite")
         now_iso = datetime.now(UTC).isoformat()
-        eff_ts = req.effective_at or now_iso
+        if req.effective_at is not None:
+            try:
+                eff_ts = datetime.fromisoformat(req.effective_at).astimezone(UTC).isoformat()
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=f"Invalid effective_at ISO-8601 timestamp: {exc}") from exc
+        else:
+            eff_ts = now_iso
         event_id = f"oe_{uuid.uuid4().hex[:16]}"
+        def _matches_existing_event(row: sqlite3.Row) -> bool:
+            if str(row["decision_id"]) != req.decision_id:
+                return False
+            if str(row["event_type"]) != req.event_type:
+                return False
+            if int(row["label_state"]) != int(req.label_state):
+                return False
+            if not math.isclose(float(row["delta_loss_amount"]), float(req.delta_loss_amount), rel_tol=0.0, abs_tol=1e-9):
+                return False
+            if str(row["label_source"]) != req.label_source:
+                return False
+            return req.effective_at is None or str(row["effective_at"]) == eff_ts
+
         with c.db_lock:
             existing = c.conn.execute(
                 "SELECT * FROM outcome_events WHERE event_idempotency_key = ?",
                 (req.event_idempotency_key,),
             ).fetchone()
         if existing is not None:
+            if not _matches_existing_event(existing):
+                raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT")
             response.headers["X-Idempotent-Replay"] = "true"
             return {**dict(existing), "idempotent_replay": True}
-        with c.db_lock, immediate_tx(c.conn):
-            dec = c.conn.execute("SELECT decision_id FROM decisions WHERE decision_id = ?", (req.decision_id,)).fetchone()
-            if dec is None:
-                raise HTTPException(status_code=404, detail=f"Decision not found: {req.decision_id}")
-            c.conn.execute(
-                """
-                INSERT INTO outcome_events (
-                    event_id, event_idempotency_key, decision_id, event_type,
-                    label_state, delta_loss_amount, effective_at, label_source, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    event_id, req.event_idempotency_key, req.decision_id, req.event_type,
-                    int(req.label_state), float(req.delta_loss_amount), eff_ts, req.label_source, now_iso,
-                ),
-            )
-            enqueue_outbox_event(
-                c.conn,
-                event_type="OutcomeEventRecorded",
-                aggregate_id=req.decision_id,
-                payload={
-                    "event_id": event_id,
-                    "event_type": req.event_type,
-                    "label_state": int(req.label_state),
-                    "delta_loss_amount": float(req.delta_loss_amount),
-                },
-            )
+        try:
+            with c.db_lock, immediate_tx(c.conn):
+                dec = c.conn.execute("SELECT decision_id FROM decisions WHERE decision_id = ?", (req.decision_id,)).fetchone()
+                if dec is None:
+                    raise HTTPException(status_code=404, detail=f"Decision not found: {req.decision_id}")
+                c.conn.execute(
+                    """
+                    INSERT INTO outcome_events (
+                        event_id, event_idempotency_key, decision_id, event_type,
+                        label_state, delta_loss_amount, effective_at, label_source, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        event_id, req.event_idempotency_key, req.decision_id, req.event_type,
+                        int(req.label_state), float(req.delta_loss_amount), eff_ts, req.label_source, now_iso,
+                    ),
+                )
+                enqueue_outbox_event(
+                    c.conn,
+                    event_type="OutcomeEventRecorded",
+                    aggregate_id=req.decision_id,
+                    payload={
+                        "event_id": event_id,
+                        "event_type": req.event_type,
+                        "label_state": int(req.label_state),
+                        "delta_loss_amount": float(req.delta_loss_amount),
+                    },
+                )
+        except sqlite3.IntegrityError as exc:
+            if "event_idempotency_key" not in str(exc):
+                raise HTTPException(status_code=500, detail=f"OUTCOME_EVENT_INTEGRITY_ERROR: {exc}") from exc
+            with c.db_lock:
+                existing = c.conn.execute(
+                    "SELECT * FROM outcome_events WHERE event_idempotency_key = ?",
+                    (req.event_idempotency_key,),
+                ).fetchone()
+            if existing is None or not _matches_existing_event(existing):
+                raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT") from exc
+            response.headers["X-Idempotent-Replay"] = "true"
+            return {**dict(existing), "idempotent_replay": True}
         return {
             "event_id": event_id,
             "event_idempotency_key": req.event_idempotency_key,
@@ -1198,6 +1234,8 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             "label_state": int(req.label_state),
             "delta_loss_amount": float(req.delta_loss_amount),
             "effective_at": eff_ts,
+            "label_source": req.label_source,
+            "created_at": now_iso,
             "idempotent_replay": False,
         }
 
@@ -1211,29 +1249,50 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             revocation_conn=c.conn,
             revocation_lock=c.db_lock,
         )
+        now_iso = datetime.now(UTC).isoformat()
         with c.db_lock:
-            rows = c.conn.execute(
+            row = c.conn.execute(
                 """
-                SELECT decision_id, label_state, delta_loss_amount, effective_at, rowid
-                FROM outcome_events
-                ORDER BY decision_id ASC, effective_at ASC, rowid ASC
-                """
-            ).fetchall()
-        latest_state: dict[str, int] = {}
-        net_loss_by_dec: dict[str, float] = {}
-        for r in rows:
-            did = str(r["decision_id"])
-            latest_state[did] = int(r["label_state"])
-            net_loss_by_dec[did] = net_loss_by_dec.get(did, 0.0) + float(r["delta_loss_amount"])
-        n_dec = len(latest_state)
-        n_fraud = sum(1 for v in latest_state.values() if v == 1)
-        net_total = sum(max(0.0, v) for v in net_loss_by_dec.values())
+                WITH active AS (
+                    SELECT decision_id, label_state, delta_loss_amount, effective_at, rowid
+                    FROM outcome_events
+                    WHERE effective_at <= ?
+                ),
+                ranked AS (
+                    SELECT decision_id, label_state,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY decision_id
+                               ORDER BY effective_at DESC, rowid DESC
+                           ) AS rn
+                    FROM active
+                ),
+                per_dec AS (
+                    SELECT decision_id, SUM(delta_loss_amount) AS dec_net
+                    FROM active
+                    GROUP BY decision_id
+                )
+                SELECT
+                    (SELECT COUNT(*) FROM active) AS n_events,
+                    COUNT(*) AS n_decisions_with_events,
+                    COALESCE(SUM(CASE WHEN r.label_state = 1 THEN 1 ELSE 0 END), 0) AS n_net_fraud,
+                    COALESCE(SUM(CASE WHEN p.dec_net > 0 THEN p.dec_net ELSE 0.0 END), 0.0) AS net_fraud_loss,
+                    COALESCE(SUM(p.dec_net), 0.0) AS raw_signed_net_loss,
+                    COALESCE(SUM(CASE WHEN p.dec_net < 0 THEN 1 ELSE 0 END), 0) AS over_reversed_decisions_count
+                FROM per_dec p
+                JOIN ranked r ON r.decision_id = p.decision_id AND r.rn = 1
+                """,
+                (now_iso,),
+            ).fetchone()
+        n_dec = int(row["n_decisions_with_events"]) if row else 0
+        n_fraud = int(row["n_net_fraud"]) if row else 0
         return {
-            "n_events": len(rows),
+            "n_events": int(row["n_events"]) if row else 0,
             "n_decisions_with_events": n_dec,
             "n_net_fraud": n_fraud,
             "net_fraud_rate": round(n_fraud / n_dec, 6) if n_dec > 0 else None,
-            "net_fraud_loss": round(net_total, 2),
+            "net_fraud_loss": round(float(row["net_fraud_loss"]) if row else 0.0, 2),
+            "raw_signed_net_loss": round(float(row["raw_signed_net_loss"]) if row else 0.0, 2),
+            "over_reversed_decisions_count": int(row["over_reversed_decisions_count"]) if row else 0,
         }
 
     @app.post("/v1/manifest/evaluate")
@@ -1275,7 +1334,26 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         decision_id = f"dec_{uuid.uuid4().hex[:16]}"
         trace_id = f"tr_{uuid.uuid4().hex[:16]}"
         now_iso = datetime.now(UTC).isoformat()
-        prob_val = res.get("prob")
+        prob_raw = res.get("prob")
+        reason_codes = list(res.get("reason_codes") or [])
+        prob_val: float | None
+        if prob_raw is None:
+            prob_val = None
+        else:
+            try:
+                pf = float(prob_raw)
+            except (TypeError, ValueError):
+                pf = float("nan")
+            if not math.isfinite(pf):
+                prob_val = None
+                action = "manual_review"
+                reason_codes.append("RC_NON_FINITE_FAIL_CLOSED")
+            else:
+                prob_val = pf
+        try:
+            features_json = json.dumps(clean_raw, sort_keys=True, default=str, allow_nan=False)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"NON_FINITE_FEATURE_VALUE: {exc}") from exc
         try:
             with c.db_lock, immediate_tx(c.conn):
                 c.conn.execute(
@@ -1290,15 +1368,15 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                     ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?, ?, ?, NULL, ?, '[]', '[]', ?, ?, ?, ?, NULL, ?)
                     """,
                     (
-                        decision_id, idem_key, json.dumps(clean_raw, sort_keys=True, default=str), feat_sha,
+                        decision_id, idem_key, features_json, feat_sha,
                         str(res.get("model_version", "manifest")), f"rules-{res.get('dataset_id', 'generic')}",
                         str(res.get("policy_version", "manifest-v1")), None,
-                        float(prob_val) if prob_val is not None else None,
-                        float(prob_val) if prob_val is not None else None,
+                        prob_val,
+                        prob_val,
                         str(res.get("conformal_set", "{0,1}")), action,
                         0.0 if action in ("manual_review", "reject") else (0.5 if action == "step_up_cap" else 1.0),
                         res.get("effective_limit"), str(res.get("priority_level", "MANIFEST")),
-                        json.dumps(res.get("reason_codes") or [], ensure_ascii=True),
+                        json.dumps(reason_codes, ensure_ascii=True),
                         mode, latency_ms, trace_id, now_iso,
                     ),
                 )
@@ -1309,23 +1387,20 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
                         aggregate_id=decision_id,
                         payload={"decision_id": decision_id, "action": action, "dataset_id": res.get("dataset_id")},
                     )
+                inserted = c.conn.execute("SELECT * FROM decisions WHERE decision_id = ?", (decision_id,)).fetchone()
         except sqlite3.IntegrityError as exc:
             if "idempotency_key" not in str(exc):
                 raise HTTPException(status_code=500, detail=f"AUDIT_DB_INTEGRITY_ERROR: {exc}") from exc
-            raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT") from exc
+            with c.db_lock:
+                existing = c.conn.execute("SELECT * FROM decisions WHERE idempotency_key = ?", (idem_key,)).fetchone()
+            if existing is None or existing["feature_sha256"] != feat_sha:
+                raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT") from exc
+            response.headers["X-Idempotent-Replay"] = "true"
+            return _row_to_response(existing, idempotent_replay=True, redacted_fields=redacted_fields)
 
         c.metrics.decisions_total.labels(action=action, kill_switch_mode=mode).inc()
         c.metrics.decision_latency_s.observe(latency_ms / 1000.0)
-        return {
-            **res,
-            "action": action,
-            "kill_switch_mode": mode,
-            "decision_id": decision_id,
-            "idempotency_key": idem_key,
-            "idempotent_replay": False,
-            "redacted_fields": redacted_fields,
-            "latency_ms": latency_ms,
-        }
+        return _row_to_response(inserted, idempotent_replay=False, redacted_fields=redacted_fields)
 
     @app.post("/v1/platform/rules/evaluate-zen")
     def evaluate_rules_via_zen(features: dict[str, Any], request: Request) -> dict[str, Any]:

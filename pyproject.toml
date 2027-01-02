@@ -1,6 +1,6 @@
 [project]
 name = "riskguard"
-version = "7.2.0"
+version = "7.2.1"
 description = "Open-source conformal exposure control & zero-leakage risk governance harness (BAF, IEEE-CIS, ULB, GMSC)"
 readme = "README.md"
 license = {text = "MIT"}

@@ -38,16 +38,19 @@ def estimate_target_prior_mlls(
     Assumes calibrated source posteriors p_s(y=1 | x) and pure label shift P_t(x|y) = P_s(x|y).
     Never reads target labels y_t.
     """
-    p_t = np.clip(np.asarray(p_target_unlabeled, dtype=np.float64), eps, 1.0 - eps)
-    if p_t.size == 0:
-        raise ValueError("p_target_unlabeled must be non-empty")
+    p_t = np.asarray(p_target_unlabeled, dtype=np.float64)
+    if p_t.size == 0 or not np.all(np.isfinite(p_t)):
+        raise ValueError("p_target_unlabeled must be non-empty and finite")
+    p_t = np.clip(p_t, eps, 1.0 - eps)
     if pi_source is None:
-        p_s = np.clip(np.asarray(p_source_cal, dtype=np.float64), eps, 1.0 - eps)
-        if p_s.size == 0:
-            raise ValueError("p_source_cal must be non-empty when pi_source is omitted")
-        pi_s = float(np.mean(p_s))
+        p_s = np.asarray(p_source_cal, dtype=np.float64)
+        if p_s.size == 0 or not np.all(np.isfinite(p_s)):
+            raise ValueError("p_source_cal must be non-empty and finite when pi_source is omitted")
+        pi_s = float(np.mean(np.clip(p_s, eps, 1.0 - eps)))
     else:
         pi_s = float(pi_source)
+        if not math.isfinite(pi_s):
+            raise ValueError("pi_source must be finite")
     pi_s = min(max(pi_s, eps), 1.0 - eps)
 
     pi_hat = pi_s
@@ -118,7 +121,10 @@ def density_ratio_weights_from_domain_prob(
     Checks BOTH unclipped `raw_ess_ratio < min_raw_ess_ratio` AND clipped `clipped_ess_ratio < min_ess_ratio`
     so clipping `[0.2, 5.0]` can never silently mask extreme covariate shift.
     """
-    pd_ = np.clip(np.asarray(p_domain_is_target, dtype=np.float64), eps, 1.0 - eps)
+    pd_raw = np.asarray(p_domain_is_target, dtype=np.float64)
+    if pd_raw.size == 0 or not np.all(np.isfinite(pd_raw)):
+        raise ValueError("p_domain_is_target must be non-empty and finite")
+    pd_ = np.clip(pd_raw, eps, 1.0 - eps)
     raw_w = pd_ / (1.0 - pd_)
     raw_w = raw_w / max(float(np.mean(raw_w)), eps)
     raw_ess, raw_ess_ratio = compute_effective_sample_size(raw_w)

@@ -2,9 +2,9 @@
 
 **Open-source conformal exposure control & zero-leakage risk governance harness** — built for fraud, credit, and regulated model risk teams (`SR 26-2` / `NIST AI RMF 1.0`).
 
-![License: MIT](https://img.shields.io/badge/License-MIT-green.svg) ![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg) ![Version](https://img.shields.io/badge/version-7.2.0-0f172a.svg)
+![License: MIT](https://img.shields.io/badge/License-MIT-green.svg) ![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg) ![Version](https://img.shields.io/badge/version-7.2.1-0f172a.svg) [![RiskGuard CI](https://github.com/haremank/riskguard-v5/actions/workflows/ci.yml/badge.svg)](https://github.com/haremank/riskguard-v5/actions/workflows/ci.yml) [![PG16 Concurrency](https://github.com/haremank/riskguard-v5/actions/workflows/ci-pg16-concurrency.yml/badge.svg)](https://github.com/haremank/riskguard-v5/actions/workflows/ci-pg16-concurrency.yml)
 
-[中文文档](README.zh-CN.md) · [Portfolio Summary](docs/PORTFOLIO_EXEC_SUMMARY.md) · [Case Study](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) · [ECOA/LDA Memo](docs/ECOA_LDA_MEMO.md) · [Failure Gallery](docs/FAILURE_GALLERY.md) · [Show HN Kit](docs/SHOW_HN_LAUNCH_KIT.md) · [MIT](LICENSE)
+[中文文档](README.zh-CN.md) · [Interactive Demo Report](docs/demo_report.html) · [Portfolio Summary](docs/PORTFOLIO_EXEC_SUMMARY.md) · [Case Study](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) · [ECOA/LDA Memo](docs/ECOA_LDA_MEMO.md) · [Failure Gallery](docs/FAILURE_GALLERY.md) · [Show HN Kit](docs/SHOW_HN_LAUNCH_KIT.md) · [MIT](LICENSE)
 
 ---
 
@@ -35,7 +35,7 @@ Most open-source engines focus on **rules & streaming UI**. Most commercial vend
 | **Marble** (ELv2) / **Osprey** (Go) | Strong | Velocity + Case UI | — | — | — |
 | **Stripe Radar / Sardine / Alloy** | Managed | Consortium + KYC | Black-box | — | Vendor SLA |
 | **MAPIE / NannyML / Evidently** | — | Monitoring UI | Partial | Count-based / Drift only | Offline metrics |
-| **RiskGuard (`v7.2.0`)** | Reuses `zen-engine` (MIT) | Single-File SVG Report | **SHA-256 Hash-Chain** | **Right-Censored Dollar Budget** | **Public Negative Results** |
+| **RiskGuard (`v7.2.1`)** | Reuses `zen-engine` (MIT) | Single-File SVG Report | **SHA-256 Hash-Chain** | **Right-Censored Dollar Budget** | **Public Negative Results** |
 
 > **When NOT to use RiskGuard**: If you have a small team and need turnkey device fingerprinting, consortium blacklists, KYC vendor orchestration, or chargeback guarantees on day one, buy **Stripe Radar / Sardine / Alloy**.
 
@@ -54,7 +54,7 @@ flowchart LR
     DB --> PNL["Shadow P&L & SR 26-2 Model Card"]
 ```
 
-### Core Highlights (`v7.2.0`)
+### Core Highlights (`v7.2.1`)
 
 - **Strict 0-LLM decision hot path**: in-process scoring kernel `p50 = 0.306 ms` (`v22_m7_ab_benchmark_live.json`), FastAPI + SQLite WAL end-to-end `p50 = 12.88 ms / p95 = 19.65 ms / p99 = 24.75 ms` (`m7_blind_test_result.json`), offline–online parity max prob diff `4.99e-11`, `NaN/Inf` fail-closed to `manual_review`.
 - **Rule parity & audit guarantee**: `ZenRuleEngineAdapter` and `decision_core.evaluate_hard_rules()` share topological DAG ordering, ISO-8601 TTL expiry, canary routing-key fail-closed bucketing, numeric string coercion, and shadow isolation (`shadow_rule_hits_json` persisted in `decisions`).
@@ -76,9 +76,9 @@ flowchart LR
 | **ULB Credit Card** (`v6.2`) | `competition_upgrades_v62.json` | `284,807` | `0.9649 / 0.4965 / 0.8429` | Fixed `platt_a: 3e-6 → 0.9839` (unweighted blend) |
 | **ULB Credit Card** (`v7 CRC`) | `v7_upgrades_benchmarks.json` | `284,807` | `0.9616 / 0.3797 / 0.8002` | Tiny blind set (`n_pos=12`, `cal=24`) flags `UNDERPOWERED` / `DEGENERATE_ALL_REJECT` at `α=0.10` |
 | **Give Me Some Credit** | `competition_upgrades_v62.json` | `150,000` | `0.8646 / 0.4018 / 0.5816` | No time axis → `OOT` & `Gini Stability` strictly marked `NOT_APPLICABLE` |
-| **CFPB Complaints** (real text) | `v72_real_data_benchmarks.json` | `31,293` | `0.7907 / 0.5348` (fusion) | Causal `date_received` OOT (`n=6,259`, `pos=24.25%`); `TF-IDF` `0.7875` (`<0.90`, no template leak); fusion vs tabular **`ΔROC=+0.1022`** (`95% CI [0.0903, 0.1132]`, `p=0.0`); Mondrian `Y=1=91.57%`; `Live-LLM` `SKIPPED_LOCAL_ENDPOINT_OFFLINE` |
-| **BAF `M6` Shadow P&L** (sandbox) | `v72_real_data_benchmarks.json` | `20,000` | — (`M7` untouched) | Assumed unit econ (`$1,200` fraud / `$180` LTV, no tx amounts): vs Approve-All **`$83,502.70 (26.46%)`**; vs incumbent (`champion_only_no_rules`) **`+$12,559.30 (5.13%)`**, `95% CI [$2,506.64, $23,067.85]`, **`p=0.008`** |
-| **GMSC BYOM HTTP E2E** | `v72_real_data_benchmarks.json` | `10,000` | — (contract test) | `/v1/manifest/evaluate`: `200` → `Replay` → `409` → `401` (revoked `jti`); `outcome_events` (`+$800 / -$300 / -$500`) reconciles to **`$0.00`** net loss |
+| **CFPB Complaints** (real text) | `v72_real_data_benchmarks.json` | `31,293` | `0.7923 / 0.5355` (fusion) | Disjoint causal `date_received` OOT (`n=6,314`, `pos=24.28%`, `timely_response` excluded); `TF-IDF` `0.7890` (`<0.90`, no template leak); fusion vs tabular **`ΔROC=+0.1026`** (`95% CI [0.0917, 0.1145]`, `p=0.001`); fusion vs text-only `+0.0032` (`95% CI [-0.0028, 0.0092]`, `p=0.15`, text dominates); `Live-LLM` `SKIPPED_LOCAL_ENDPOINT_OFFLINE` |
+| **BAF `M6` Shadow P&L** (sandbox) | `v72_real_data_benchmarks.json` | `20,000` | — (`M7` untouched) | In-sandbox, assumed unit econ (`$1,200` fraud / `$180` LTV, no tx amounts): vs Approve-All **`$83,502.70 (26.46%)`**; vs incumbent **`+$12,559.30 (5.13%)`**, stratified `95% CI [$3,024.07, $22,724.79]`, **`p=0.008`**; 9/9 corners positive vs incumbent (`-$4,206.50` vs Approve-All only at `25%` dropout / `0%` deterrence) |
+| **GMSC BYOM HTTP E2E** | `v72_real_data_benchmarks.json` | `10,000` | — (held-out `#10000`) | `/v1/manifest/evaluate`: `200` → `Replay` (same schema) → `409` → `401` (revoked `jti`) → `503` (legacy route); `outcome_events` (`+$800 / -$300 / -$500`) reconciles to **`$0.00`** |
 | **Live-LLM A/B (`M7`)** | `v22_m7_ab_benchmark_live.json` | `50` borderline | `armA=0.80` vs `armB=0.79` | `deepseek-v4.1-flash`: **`TP=0, FP=33, FPR=71.7%`**, `p95=1.53s` → cut from hot path ([case study](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md)) |
 
 ---

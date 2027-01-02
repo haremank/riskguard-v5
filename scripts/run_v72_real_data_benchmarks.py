@@ -1,11 +1,12 @@
 """Real-data v7.2.0 end-to-end validation benchmark (ZERO synthetic text templates, ZERO M7 touch).
 
 1. Real CFPB Bank & Credit Card Complaint Narratives (CC0-1.0, ~31,293 real de-identified texts):
-   Strictly causal split by `date_received` (60% train / 20% cal+Platt+Mondrian CP / 20% blind OOT).
+   Strictly causal split by `date_received` with disjoint day boundaries (`dt < d1`, `d1 <= dt < d2`, `dt >= d2`;
+   raw LR probabilities + Mondrian CP; excludes post-outcome `timely_response`).
    Target: `company_response_to_consumer == 'Closed with monetary relief'` (real financial relief outcome).
    Compares: Tabular-only vs Text-only TF-IDF+LR vs Tabular+Text Fusion (honestly marks Live-LLM skipped when offline).
-2. Real BAF M6 Sandbox Shadow P&L (95% Bootstrap CI + incumbent Champion vs Challenger+Rules).
-3. Real GMSC 150k BYOM `create_manifest_app` HTTP roundtrip (200 / Replay / 409 / revoked-JWT 401 / outcome_events $0.00 math).
+2. Real BAF M6 Sandbox Shadow P&L (95% stratified Bootstrap CI + 3x3 unit-economics sensitivity + incumbent comparison; M7 untouched).
+3. Real GMSC 150k BYOM `create_manifest_app` HTTP roundtrip (held-out row, 200 / Replay / 409 / revoked-JWT 401 / outcome_events $0.00 math).
 """
 from __future__ import annotations
 
@@ -70,7 +71,7 @@ def _boot_auc_delta(y: np.ndarray, p_a: np.ndarray, p_b: np.ndarray, *, n_boot: 
         "delta_roc_auc": round(float(roc_auc_score(y, p_b) - roc_auc_score(y, p_a)), 6),
         "ci95_low": round(float(lo), 6),
         "ci95_high": round(float(hi), 6),
-        "p_value_one_sided": round(float(np.mean(arr <= 0.0)), 6),
+        "p_value_one_sided": round((float(np.sum(arr <= 0.0)) + 1.0) / (float(len(arr)) + 1.0), 6),
         "n_boot": len(deltas),
     }
 
@@ -89,14 +90,18 @@ def _run_cfpb_real_text() -> dict[str, Any]:
     full["y"] = (full["company_response_to_consumer"].astype(str) == "Closed with monetary relief").astype(np.int64)
     full["text"] = full["consumer_complaint_narrative"].astype(str).str.slice(0, 4000)
 
-    cat_cols = ["product", "issue", "sub_issue", "company", "state", "submitted_via", "tags", "timely_response"]
+    # Exclude post-outcome `timely_response` (recorded when company responds, not at date_received intake)
+    cat_cols = ["product", "issue", "sub_issue", "company", "state", "submitted_via", "tags"]
     for c in cat_cols:
         full[c] = full[c].fillna("__MISSING__").astype(str)
 
+    # Disjoint strict date boundaries so train_max < cal_min and cal_max < oot_min
+    d1 = full["dt"].iloc[int(len(full) * 0.60)]
+    d2 = full["dt"].iloc[int(len(full) * 0.80)]
+    df_tr = full[full["dt"] < d1]
+    df_cal = full[(full["dt"] >= d1) & (full["dt"] < d2)]
+    df_oot = full[full["dt"] >= d2]
     n = len(full)
-    i_tr = int(n * 0.60)
-    i_cal = int(n * 0.80)
-    df_tr, df_cal, df_oot = full.iloc[:i_tr], full.iloc[i_tr:i_cal], full.iloc[i_cal:]
     y_tr, y_cal, y_oot = df_tr["y"].to_numpy(), df_cal["y"].to_numpy(), df_oot["y"].to_numpy()
 
     ohe = OneHotEncoder(handle_unknown="ignore", min_frequency=5)
@@ -131,14 +136,17 @@ def _run_cfpb_real_text() -> dict[str, Any]:
         }
 
     p_tab, m_tab = _fit_eval("tabular_only_ohe_lr", X_tab_tr, X_tab_cal, X_tab_oot)
-    _, m_txt = _fit_eval("text_only_tfidf_lr", X_txt_tr, X_txt_cal, X_txt_oot)
+    p_txt, m_txt = _fit_eval("text_only_tfidf_lr", X_txt_tr, X_txt_cal, X_txt_oot)
     p_fus, m_fus = _fit_eval("tabular_plus_text_tfidf_lr", X_fus_tr, X_fus_cal, X_fus_oot)
 
     # Check non-triviality: real text TF-IDF ROC must be well below 0.90 (unlike synthetic template leak 1.00!)
-    delta_fus_vs_tab = _boot_auc_delta(y_oot, p_tab, p_fus, n_boot=200, seed=42)
+    delta_fus_vs_tab = _boot_auc_delta(y_oot, p_tab, p_fus, n_boot=1000, seed=42)
+    delta_fus_vs_txt = _boot_auc_delta(y_oot, p_txt, p_fus, n_boot=1000, seed=43)
     return {
         "dataset": "mexwell/bank-and-credit-card-complaints (CC0-1.0)",
         "data_regime": "REAL_DEIDENTIFIED_PUBLIC_TEXT_CAUSAL_OOT",
+        "excluded_post_outcome_cols": ["timely_response"],
+        "strict_disjoint_dates": bool(df_tr["dt"].max() < df_cal["dt"].min() and df_cal["dt"].max() < df_oot["dt"].min()),
         "target": "company_response_to_consumer == 'Closed with monetary relief'",
         "date_range": {
             "train_min": str(df_tr["dt"].min().date()),
@@ -168,6 +176,7 @@ def _run_cfpb_real_text() -> dict[str, Any]:
             "note": "Contrast with synthetic template benchmark where TF-IDF hit ROC=1.0000.",
         },
         "fusion_vs_tabular_bootstrap": delta_fus_vs_tab,
+        "fusion_vs_text_only_bootstrap": delta_fus_vs_txt,
         "runtime_sec": round(time.perf_counter() - t0, 2),
     }
 
@@ -206,93 +215,133 @@ def _run_baf_m6_real_shadow_pnl() -> dict[str, Any]:
         acts_rg.append(d_rg.action)
         acts_inc.append(d_inc.action)
 
+    acts_rg_arr = np.array(acts_rg)
+    acts_inc_arr = np.array(acts_inc)
     pnl = compute_shadow_pnl(
-        y_sub, np.array(acts_rg), baseline_actions=np.array(acts_inc),
+        y_sub, acts_rg_arr, baseline_actions=acts_inc_arr,
         econ=UnitEconomics(), n_boot=500, seed=42,
     )
+    sensitivity_3x3: list[dict[str, Any]] = []
+    for drop in (0.08, 0.15, 0.25):
+        for det in (0.0, 0.20, 0.35):
+            s_rep = compute_shadow_pnl(
+                y_sub, acts_rg_arr, baseline_actions=acts_inc_arr,
+                econ=UnitEconomics(step_up_good_dropout=drop, step_up_fraud_deterrence=det),
+                n_boot=200, seed=42,
+            )
+            sensitivity_3x3.append({
+                "step_up_good_dropout": drop,
+                "step_up_fraud_deterrence": det,
+                "net_savings_vs_approve_all": s_rep["riskguard_tiered"]["net_savings_vs_approve_all"],
+                "incremental_vs_incumbent": s_rep["incumbent_comparison"]["incremental_net_savings"],
+                "inc_ci95_low": s_rep["incumbent_comparison"]["bootstrap"]["ci95_low"],
+                "inc_ci95_high": s_rep["incumbent_comparison"]["bootstrap"]["ci95_high"],
+            })
     return {
-        "data_split": "BAF_M6_SANDBOX_SUBSAMPLE_20000 (M7 UNTOUCHED)",
-        "incumbent_definition": "champion_only_no_rules",
+        "data_split": "BAF_M6_SANDBOX_SUBSAMPLE_20000 (IN_SANDBOX_ESTIMATE, M7 UNTOUCHED)",
+        "incumbent_definition": "champion_only_no_rules (shared policy thresholds; in-sandbox comparison)",
         "challenger_definition": "policy-m6-v2 (challenger + enabled YAML rules)",
         **pnl,
+        "sensitivity_3x3": sensitivity_3x3,
     }
 
 
 def _run_gmsc_real_byom_e2e() -> dict[str, Any]:
     import os
 
+    prev_env = {k: os.environ.get(k) for k in ("RISKGUARD_AUTH_REQUIRED", "RISKGUARD_JWT_SECRET", "RISKGUARD_ENV")}
     os.environ["RISKGUARD_AUTH_REQUIRED"] = "true"
     os.environ["RISKGUARD_JWT_SECRET"] = "real-data-e2e-test-secret-key-32bytes!!"
     os.environ["RISKGUARD_ENV"] = "test"
     gmsc = SchemaRegistry().get("gmsc")
-    df = pl.read_parquet(REPO_ROOT / "data" / "gmsc" / "cs-training.parquet").head(10000)
+    df_all = pl.read_parquet(REPO_ROOT / "data" / "gmsc" / "cs-training.parquet")
+    df_train = df_all.head(10000)
+    heldout_row = df_all.slice(10000, 1).drop("SeriousDlqin2yrs").row(0, named=True)
 
-    with tempfile.TemporaryDirectory() as td:
-        out_dir = pathlib.Path(td) / "gmsc_art"
-        run_universal_train_eval(df, gmsc, out_dir=out_dir, n_estimators=60)
-        db_path = pathlib.Path(td) / "gmsc_audit.db"
-        app = create_manifest_app(out_dir / "artifact_manifest.json", "gmsc", db_path=db_path)
-        try:
-            import jwt as pyjwt
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = pathlib.Path(td) / "gmsc_art"
+            run_universal_train_eval(df_train, gmsc, out_dir=out_dir, n_estimators=60)
+            db_path = pathlib.Path(td) / "gmsc_audit.db"
+            app = create_manifest_app(out_dir / "artifact_manifest.json", "gmsc", db_path=db_path)
+            try:
+                import jwt as pyjwt
 
-            secret = os.environ["RISKGUARD_JWT_SECRET"]
-            tok_ok = pyjwt.encode({"sub": "byom_svc", "role": ROLE_OFFICER, "exp": int(time.time()) + 600, "jti": "jti_byom_ok"}, secret, algorithm="HS256")
-            tok_rev = pyjwt.encode({"sub": "revoked_svc", "role": ROLE_OFFICER, "exp": int(time.time()) + 600, "jti": "jti_byom_rev"}, secret, algorithm="HS256")
-            with app.state.ctx.db_lock:
-                revoke_jti(app.state.ctx.conn, "jti_byom_rev", time.time() + 600, reason="e2e_test")
+                secret = os.environ["RISKGUARD_JWT_SECRET"]
+                tok_ok = pyjwt.encode({"sub": "byom_svc", "role": ROLE_OFFICER, "exp": int(time.time()) + 600, "jti": "jti_byom_ok"}, secret, algorithm="HS256")
+                tok_rev = pyjwt.encode({"sub": "revoked_svc", "role": ROLE_OFFICER, "exp": int(time.time()) + 600, "jti": "jti_byom_rev"}, secret, algorithm="HS256")
+                with app.state.ctx.db_lock:
+                    revoke_jti(app.state.ctx.conn, "jti_byom_rev", time.time() + 600, reason="e2e_test")
 
-            client = TestClient(app)
-            row = df.drop("SeriousDlqin2yrs").row(0, named=True)
-            r1 = client.post(
-                "/v1/manifest/evaluate", json=row,
-                headers={"Authorization": f"Bearer {tok_ok}", "Idempotency-Key": "byom_k1"},
-            )
-            r_rep = client.post(
-                "/v1/manifest/evaluate", json=row,
-                headers={"Authorization": f"Bearer {tok_ok}", "Idempotency-Key": "byom_k1"},
-            )
-            row_mod = {**row, "DebtRatio": 99.9}
-            r_409 = client.post(
-                "/v1/manifest/evaluate", json=row_mod,
-                headers={"Authorization": f"Bearer {tok_ok}", "Idempotency-Key": "byom_k1"},
-            )
-            r_401 = client.post(
-                "/v1/manifest/evaluate", json=row,
-                headers={"Authorization": f"Bearer {tok_rev}", "Idempotency-Key": "byom_k2"},
-            )
+                client = TestClient(app)
+                r1 = client.post(
+                    "/v1/manifest/evaluate", json=heldout_row,
+                    headers={"Authorization": f"Bearer {tok_ok}", "Idempotency-Key": "byom_k1"},
+                )
+                r_rep = client.post(
+                    "/v1/manifest/evaluate", json=heldout_row,
+                    headers={"Authorization": f"Bearer {tok_ok}", "Idempotency-Key": "byom_k1"},
+                )
+                row_mod = {**heldout_row, "DebtRatio": 99.9}
+                r_409 = client.post(
+                    "/v1/manifest/evaluate", json=row_mod,
+                    headers={"Authorization": f"Bearer {tok_ok}", "Idempotency-Key": "byom_k1"},
+                )
+                r_401 = client.post(
+                    "/v1/manifest/evaluate", json=heldout_row,
+                    headers={"Authorization": f"Bearer {tok_rev}", "Idempotency-Key": "byom_k2"},
+                )
+                r_503_legacy = client.post(
+                    "/v1/risk/evaluate", json={"features": heldout_row},
+                    headers={"Authorization": f"Bearer {tok_ok}", "Idempotency-Key": "legacy_k1"},
+                )
+                assert r1.status_code == 200 and r_rep.status_code == 200
+                schema_keys_match = set(r1.json().keys()) == set(r_rep.json().keys())
 
-            dec_id = r1.json()["decision_id"]
-            h_ok = {"Authorization": f"Bearer {tok_ok}"}
-            client.post("/v1/risk/outcome-events", headers=h_ok, json={
-                "event_idempotency_key": "e1", "decision_id": dec_id,
-                "event_type": "chargeback_filed", "label_state": 1, "delta_loss_amount": 800.0,
-            })
-            client.post("/v1/risk/outcome-events", headers=h_ok, json={
-                "event_idempotency_key": "e2", "decision_id": dec_id,
-                "event_type": "partial_recovery", "label_state": 1, "delta_loss_amount": -300.0,
-            })
-            client.post("/v1/risk/outcome-events", headers=h_ok, json={
-                "event_idempotency_key": "e3", "decision_id": dec_id,
-                "event_type": "representment_won", "label_state": 0, "delta_loss_amount": -500.0,
-            })
-            oe_sum = client.get("/v1/risk/outcome-events/summary", headers=h_ok).json()
-            return {
-                "dataset": "gmsc (10k real rows trained -> BYOM manifest served)",
-                "http_200_status": r1.status_code,
-                "http_replay_header": r_rep.headers.get("X-Idempotent-Replay"),
-                "http_409_conflict": r_409.status_code,
-                "http_401_revoked_jwt": r_401.status_code,
-                "outcome_events_reconciliation": oe_sum,
-                "exact_zero_net_loss_match": oe_sum["net_fraud_loss"] == 0.0 and oe_sum["n_net_fraud"] == 0,
-            }
-        finally:
-            app.state.ctx.conn.close()
+                dec_id = r1.json()["decision_id"]
+                h_ok = {"Authorization": f"Bearer {tok_ok}"}
+                oe_codes = [
+                    client.post("/v1/risk/outcome-events", headers=h_ok, json={
+                        "event_idempotency_key": "e1", "decision_id": dec_id,
+                        "event_type": "chargeback_filed", "label_state": 1, "delta_loss_amount": 800.0,
+                    }).status_code,
+                    client.post("/v1/risk/outcome-events", headers=h_ok, json={
+                        "event_idempotency_key": "e2", "decision_id": dec_id,
+                        "event_type": "partial_recovery", "label_state": 1, "delta_loss_amount": -300.0,
+                    }).status_code,
+                    client.post("/v1/risk/outcome-events", headers=h_ok, json={
+                        "event_idempotency_key": "e3", "decision_id": dec_id,
+                        "event_type": "representment_won", "label_state": 0, "delta_loss_amount": -500.0,
+                    }).status_code,
+                ]
+                assert all(c == 200 for c in oe_codes), f"Unexpected outcome-events codes: {oe_codes}"
+                oe_sum = client.get("/v1/risk/outcome-events/summary", headers=h_ok).json()
+                return {
+                    "dataset": "gmsc (10k real rows trained -> held-out row #10000 served via BYOM manifest)",
+                    "http_200_status": r1.status_code,
+                    "http_replay_header": r_rep.headers.get("X-Idempotent-Replay"),
+                    "first_and_replay_schema_match": schema_keys_match,
+                    "http_409_conflict": r_409.status_code,
+                    "http_401_revoked_jwt": r_401.status_code,
+                    "http_503_legacy_route_fail_closed": r_503_legacy.status_code,
+                    "outcome_events_http_codes": oe_codes,
+                    "outcome_events_reconciliation": oe_sum,
+                    "exact_zero_net_loss_match": oe_sum["net_fraud_loss"] == 0.0 and oe_sum["n_net_fraud"] == 0,
+                }
+            finally:
+                app.state.ctx.conn.close()
+    finally:
+        for k, v in prev_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
 
 
 def main() -> None:
     report = {
         "generated_at": datetime.now(UTC).isoformat(),
-        "version": "v7.2.0",
+        "version": "v7.2.1",
         "m7_touched": False,
         "cfpb_real_text_ablation": _run_cfpb_real_text(),
         "baf_m6_real_shadow_pnl": _run_baf_m6_real_shadow_pnl(),

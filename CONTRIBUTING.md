@@ -8,7 +8,7 @@ Thanks for helping improve audit-grade risk governance!
 uv venv --python 3.12 .venv
 .venv/bin/pip install -e ".[demo,modeling,gateway,dev]"
 pytest -q
-ruff check src tests scripts
+ruff check src tests scripts examples
 python scripts/check_doc_script_sync.py
 ```
 

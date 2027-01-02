@@ -231,7 +231,10 @@ CREATE TABLE IF NOT EXISTS outcome_events (
         'chargeback_filed', 'representment_won', 'chargeback_reversed', 'partial_recovery', 'analyst_relabel', 'matured_clean'
     )),
     label_state           SMALLINT NOT NULL CHECK (label_state IN (0, 1)),
-    delta_loss_amount     DOUBLE PRECISION NOT NULL,
+    delta_loss_amount     DOUBLE PRECISION NOT NULL CHECK (
+        delta_loss_amount <> 'NaN'::double precision
+        AND delta_loss_amount NOT IN ('Infinity'::double precision, '-Infinity'::double precision)
+    ),
     effective_at          TIMESTAMPTZ NOT NULL,
     label_source          TEXT NOT NULL,
     created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -242,3 +245,11 @@ CREATE INDEX IF NOT EXISTS idx_pg_outcome_events_decision_eff ON outcome_events(
 DROP TRIGGER IF EXISTS trg_pg_outcome_events_immutable ON outcome_events;
 CREATE TRIGGER trg_pg_outcome_events_immutable
 BEFORE UPDATE OR DELETE ON outcome_events FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+
+DROP TRIGGER IF EXISTS trg_pg_agent_traces_immutable ON agent_traces;
+CREATE TRIGGER trg_pg_agent_traces_immutable
+BEFORE UPDATE OR DELETE ON agent_traces FOR EACH ROW EXECUTE FUNCTION forbid_mutation();
+
+DROP TRIGGER IF EXISTS trg_pg_circuit_breaker_events_immutable ON circuit_breaker_events;
+CREATE TRIGGER trg_pg_circuit_breaker_events_immutable
+BEFORE UPDATE OR DELETE ON circuit_breaker_events FOR EACH ROW EXECUTE FUNCTION forbid_mutation();

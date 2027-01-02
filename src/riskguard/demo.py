@@ -254,6 +254,10 @@ def run_demo(*, out_dir: pathlib.Path, n_rows: int = 3600, seed: int = 42) -> di
     return report
 
 
+def _fmt_usd(val: float) -> str:
+    return f"-${abs(val):,.2f}" if val < 0 else f"${val:,.2f}"
+
+
 def _render_demo_html(rep: dict[str, Any]) -> str:
     """Zero-dependency single-file HTML report with inline semantic SVG (GitHub Pages ready)."""
     cc = rep["conformal_comparison"]
@@ -276,7 +280,7 @@ def _render_demo_html(rep: dict[str, Any]) -> str:
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>RiskGuard v7.2.0 — Interactive Demo Governance Report</title>
+<title>RiskGuard v7.2.1 — Interactive Demo Governance Report</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; background: #f6f8fa; color: #1f2328; }}
   .wrap {{ max-width: 980px; margin: 32px auto; padding: 0 20px; }}
@@ -295,7 +299,7 @@ def _render_demo_html(rep: dict[str, Any]) -> str:
 <body>
 <div class="wrap">
   <header>
-    <h1>RiskGuard v7.2.0 — Conformal Exposure &amp; Zero-Leakage Governance</h1>
+    <h1>RiskGuard v7.2.1 — Conformal Exposure &amp; Zero-Leakage Governance</h1>
     <p>Synthetic drift-aware demo stream ({rep['splits']['oot_rows']} OOT rows, zero real PII) · Generated {ts}</p>
   </header>
   <div class="grid">
@@ -332,7 +336,7 @@ def _render_demo_html(rep: dict[str, Any]) -> str:
   </div>
   <div class="card">
     <h2 style="margin-top:0;font-size:16px">Illustrative Shadow P&amp;L vs Approve-All (${base['total_cost']:,.2f})</h2>
-    <p style="margin:4px 0;font-size:14px">Fraud Dollars Saved: <strong>${pnl['fraud_dollars_saved']:,.2f}</strong> · False-Positive LTV Loss: <strong>${pnl['false_positive_ltv_loss']:,.2f}</strong> · Ops Cost: <strong>${pnl['ops_cost']:,.2f}</strong> · Bureau Saved: <strong>${pnl['bureau_cost_saved']:,.2f}</strong> · 95% Bootstrap CI: <strong>[${pnl['bootstrap']['ci95_low']:,.2f}, ${pnl['bootstrap']['ci95_high']:,.2f}]</strong></p>
+    <p style="margin:4px 0;font-size:14px">Fraud Dollars Saved: <strong>{_fmt_usd(pnl['fraud_dollars_saved'])}</strong> · False-Positive LTV Loss: <strong>{_fmt_usd(pnl['false_positive_ltv_loss'])}</strong> · Ops Cost: <strong>{_fmt_usd(pnl['ops_cost'])}</strong> · Bureau Saved: <strong>{_fmt_usd(pnl['bureau_cost_saved'])}</strong> · 95% Bootstrap CI: <strong>[{_fmt_usd(pnl['bootstrap']['ci95_low'])}, {_fmt_usd(pnl['bootstrap']['ci95_high'])}]</strong></p>
   </div>
   <footer>Generated locally by <code>riskguard demo</code> · MIT License · Zero external CDN or JS dependencies</footer>
 </div>

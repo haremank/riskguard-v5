@@ -36,7 +36,7 @@ We tested two textbook label-shift prevalence estimators to fix the `-46.67%` na
 - **Saerens MLLS EM**: collapsed to `1e-6` (`-99.99%` error)
 - **Lipton BBSE**: collapsed to `1e-6` (`-99.99%` error)
 
-Why? Strong covariate shift (`P_t(x|y) ≠ P_s(x|y)`) pushed mean calibrated probabilities from `0.998 × y_mean` (`M4`) down to `0.533 × y_mean` (`M7`), breaking the label-shift assumption. Switching to clipped density-ratio **`WeightedMondrianCP`** (`clip = [0.2, 5.0]`) recovered minority (`Y=1`) coverage from `87.40% → 89.99%` — and we explicitly surface **`raw_ess_ratio = 0.0148`** (`raw_ess_warning = true`) so clipping never hides how severe the shift really is.
+Why? Strong covariate shift (`P_t(x|y) ≠ P_s(x|y)`) pushed mean calibrated probabilities from `0.998 × y_mean` (`M4`) down to `0.533 × y_mean` (`M7`), breaking the label-shift assumption. While clipped density-ratio weighting (`clip = [0.2, 5.0]`) briefly produced an apparent `89.99%` minority coverage, **v7.2's pre-clip `raw_ess_ratio < 0.05` hard guard** detected `raw_ess_ratio = 0.0148` and automatically fell back to **`CONSERVATIVE_SAFE_MODE`** (unweighted `87.32%`, Delayed-ACI `87.89%`) — refusing to let clipping mask extreme covariate shift (`reports/v23_adaptive_cp_m7.json`).
 
 ## 4. From Count-Based Coverage to Dollar-Budget Control (Honest Limits Included)
 

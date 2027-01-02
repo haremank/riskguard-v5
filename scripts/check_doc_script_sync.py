@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Zero-heavy-infra doc <-> script <-> ADR sync check for RiskGuard v5.0 CI."""
+"""Zero-heavy-infra doc <-> script <-> ADR sync check for RiskGuard CI."""
 from __future__ import annotations
 
 import json
@@ -26,7 +26,9 @@ REQUIRED_PATHS = [
     "SECURITY.md",
     "CHANGELOG.md",
     "README.zh-CN.md",
+    "docs/ARCHITECTURE.md",
     "docs/ARCHITECTURE.zh-CN.md",
+    "docs/demo_report.html",
     "docs/CASE_STUDY_WHY_WE_CUT_LLMS.md",
     "docs/PORTFOLIO_EXEC_SUMMARY.md",
     "docs/ECOA_LDA_MEMO.md",
@@ -51,13 +53,26 @@ def main() -> int:
         if not (ROOT / rel).exists():
             errors.append(f"MISSING_REQUIRED: {rel}")
 
-    readme = ROOT / "README.md"
-    if readme.exists():
-        txt = readme.read_text(encoding="utf-8")
-        for m in re.finditer(r"\]\((docs/[^)#]+|scripts/[^)#]+|src/[^)#]+)\)", txt):
-            target = m.group(1)
-            if not (ROOT / target).exists():
-                errors.append(f"BROKEN_README_LINK: {target}")
+    for md_name in ("README.md", "README.zh-CN.md"):
+        md_file = ROOT / md_name
+        if md_file.exists():
+            txt = md_file.read_text(encoding="utf-8")
+            for m in re.finditer(r"\]\((docs/[^)#]+|scripts/[^)#]+|src/[^)#]+|examples/[^)#]+)\)", txt):
+                target = m.group(1)
+                if not (ROOT / target).exists():
+                    errors.append(f"BROKEN_{md_name}_LINK: {target}")
+
+    # Ensure current-state docs don't contradict v7.2 CONSERVATIVE_SAFE_MODE receipt (87.32% vs stale 89.99%)
+    acp_json = ROOT / "reports" / "v23_adaptive_cp_m7.json"
+    if acp_json.exists():
+        acp = json.loads(acp_json.read_text(encoding="utf-8"))
+        if acp.get("density_ratio_ess_audit", {}).get("fallback_mode") == "CONSERVATIVE_SAFE_MODE":
+            for doc_rel in ("docs/CASE_STUDY_WHY_WE_CUT_LLMS.md", "docs/FAILURE_GALLERY.md"):
+                doc_p = ROOT / doc_rel
+                if doc_p.exists():
+                    dtxt = doc_p.read_text(encoding="utf-8")
+                    if "CONSERVATIVE_SAFE_MODE" not in dtxt or "87.32%" not in dtxt:
+                        errors.append(f"STALE_ADAPTIVE_CP_DOC: {doc_rel} missing CONSERVATIVE_SAFE_MODE / 87.32%")
 
     ab_json = ROOT / "reports" / "v22_m7_ab_benchmark.json"
     if ab_json.exists():

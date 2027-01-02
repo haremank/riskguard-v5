@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import pathlib
 from dataclasses import dataclass
 from typing import Any
@@ -30,6 +31,31 @@ class UnitEconomics:
     bureau_cost_saved_per_fast_reject: float = 2.5
     analyst_review_catch_rate: float = 0.85
     analyst_good_release_rate: float = 0.94
+
+    def __post_init__(self) -> None:
+        for name in (
+            "fraud_loss_per_case",
+            "good_ltv_per_account",
+            "manual_review_cost",
+            "step_up_cost",
+            "bureau_cost_saved_per_fast_reject",
+        ):
+            val = float(getattr(self, name))
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError(f"UnitEconomics.{name} must be finite and >= 0, got {val}")
+        for name in (
+            "step_up_good_dropout",
+            "step_up_fraud_deterrence",
+            "analyst_review_catch_rate",
+            "analyst_good_release_rate",
+        ):
+            val = float(getattr(self, name))
+            if not math.isfinite(val) or not (0.0 <= val <= 1.0):
+                raise ValueError(f"UnitEconomics.{name} must be in [0, 1], got {val}")
+
+
+def _fmt_usd(val: float) -> str:
+    return f"-${abs(val):,.2f}" if val < 0 else f"${val:,.2f}"
 
 
 def _per_row_cost(
@@ -79,22 +105,38 @@ def _validate_actions(arr: np.ndarray, name: str) -> np.ndarray:
 def _bootstrap_savings_ci(
     diff_per_row: np.ndarray,
     *,
+    y_true: np.ndarray | None = None,
     n_boot: int = 500,
     seed: int = 42,
-) -> dict[str, float]:
+) -> dict[str, Any]:
+    """Memory-bounded O(n) stratified bootstrap CI with continuity-corrected one-sided p-value."""
     n = len(diff_per_row)
     if n == 0 or n_boot <= 0:
-        return {"ci95_low": 0.0, "ci95_high": 0.0, "p_value_one_sided": 1.0, "n_boot": 0}
+        return {"ci95_low": 0.0, "ci95_high": 0.0, "p_value_one_sided": 1.0, "n_boot": 0, "stratified": False}
     rng = np.random.default_rng(seed)
-    idx = rng.integers(0, n, size=(n_boot, n))
-    totals = np.sum(diff_per_row[idx], axis=1)
+    totals = np.empty(n_boot, dtype=np.float64)
+    stratified = False
+    if y_true is not None:
+        pos_d = diff_per_row[y_true == 1]
+        neg_d = diff_per_row[y_true == 0]
+        if pos_d.size > 0 and neg_d.size > 0:
+            stratified = True
+            n_pos, n_neg = pos_d.size, neg_d.size
+            for b in range(n_boot):
+                totals[b] = float(np.sum(pos_d[rng.integers(0, n_pos, size=n_pos)])) + float(
+                    np.sum(neg_d[rng.integers(0, n_neg, size=n_neg)])
+                )
+    if not stratified:
+        for b in range(n_boot):
+            totals[b] = float(np.sum(diff_per_row[rng.integers(0, n, size=n)]))
     lo, hi = np.percentile(totals, [2.5, 97.5])
-    p_one = float(np.mean(totals <= 0.0))
+    p_one = (float(np.sum(totals <= 0.0)) + 1.0) / (float(n_boot) + 1.0)
     return {
         "ci95_low": round(float(lo), 2),
         "ci95_high": round(float(hi), 2),
         "p_value_one_sided": round(p_one, 6),
         "n_boot": int(n_boot),
+        "stratified": stratified,
     }
 
 
@@ -174,7 +216,7 @@ def compute_shadow_pnl(
             "total_cost": round(rg_total, 2),
             "net_savings_vs_approve_all": round(net_savings, 2),
             "net_savings_pct": round((net_savings / base_fraud_loss) * 100.0, 2) if base_fraud_loss > 0 else 0.0,
-            "bootstrap": _bootstrap_savings_ci(base_loss_row - rg_row_cost, n_boot=n_boot, seed=seed),
+            "bootstrap": _bootstrap_savings_ci(base_loss_row - rg_row_cost, y_true=y, n_boot=n_boot, seed=seed),
         },
         "tiers": tiers,
     }
@@ -191,7 +233,7 @@ def compute_shadow_pnl(
             "incumbent_leaked_fraud_loss": round(float(np.sum(i_lk)), 2),
             "incremental_net_savings": round(inc_net, 2),
             "incremental_savings_pct": round((inc_net / inc_total) * 100.0, 2) if inc_total > 0 else 0.0,
-            "bootstrap": _bootstrap_savings_ci(inc_row_cost - rg_row_cost, n_boot=n_boot, seed=seed),
+            "bootstrap": _bootstrap_savings_ci(inc_row_cost - rg_row_cost, y_true=y, n_boot=n_boot, seed=seed),
         }
     return out
 
@@ -220,18 +262,18 @@ def render_shadow_pnl_markdown(report: dict[str, Any]) -> str:
     ]
     if ci.get("n_boot"):
         lines.append(
-            f"- **95% Bootstrap CI (vs Approve-All)**: `[${ci['ci95_low']:,.2f}, ${ci['ci95_high']:,.2f}]`, one-sided `p = {ci['p_value_one_sided']:.4f}` (`B = {ci['n_boot']}`)"
+            f"- **95% Bootstrap CI (vs Approve-All)**: `[{_fmt_usd(ci['ci95_low'])}, {_fmt_usd(ci['ci95_high'])}]`, one-sided `p = {ci['p_value_one_sided']:.4f}` (`B = {ci['n_boot']}`, stratified={ci.get('stratified', False)})"
         )
     if "incumbent_comparison" in report:
         ic = report["incumbent_comparison"]
         ici = ic.get("bootstrap") or {}
         lines.extend([
             "",
-            f"- **Incremental Net Savings vs Incumbent Policy**: **${ic['incremental_net_savings']:,.2f} ({ic['incremental_savings_pct']:.1f}%)** (incumbent total cost `${ic['incumbent_total_cost']:,.2f}`)",
+            f"- **Incremental Net Savings vs Incumbent Policy**: **{_fmt_usd(ic['incremental_net_savings'])} ({ic['incremental_savings_pct']:.1f}%)** (incumbent total cost `{_fmt_usd(ic['incumbent_total_cost'])}`)",
         ])
         if ici.get("n_boot"):
             lines.append(
-                f"  - 95% Bootstrap CI: `[${ici['ci95_low']:,.2f}, ${ici['ci95_high']:,.2f}]`, one-sided `p = {ici['p_value_one_sided']:.4f}`"
+                f"  - 95% Bootstrap CI: `[{_fmt_usd(ici['ci95_low'])}, {_fmt_usd(ici['ci95_high'])}]`, one-sided `p = {ici['p_value_one_sided']:.4f}`"
             )
     lines.extend([
         "",
@@ -249,6 +291,7 @@ def render_shadow_pnl_markdown(report: dict[str, Any]) -> str:
         "",
         f"- `fraud_loss_per_case=${a['fraud_loss_per_case']:.2f}`, `good_ltv=${a['good_ltv_per_account']:.2f}`, `manual_review_cost=${a['manual_review_cost']:.2f}`, `step_up_cost=${a['step_up_cost']:.2f}`",
         f"- `step_up_good_dropout={a['step_up_good_dropout']:.0%}`, `step_up_fraud_deterrence={a['step_up_fraud_deterrence']:.0%}`, `bureau_saved_per_reject=${a['bureau_cost_saved_per_fast_reject']:.2f}`",
+        f"- `analyst_review_catch_rate={a['analyst_review_catch_rate']:.0%}`, `analyst_good_release_rate={a['analyst_good_release_rate']:.0%}`",
     ])
     return "\n".join(lines) + "\n"
 
@@ -297,7 +340,14 @@ def run_shadow_pnl_from_file(
     if amount_col and amount_col not in table:
         raise ValueError(f"MISSING_COLUMN(amount_col): {amount_col!r} not in {cols}")
 
-    y = np.asarray([int(v) for v in table[label_col]], dtype=np.int64)
+    parsed_y: list[int] = []
+    for i, raw_v in enumerate(table[label_col]):
+        s = str(raw_v).strip()
+        if s in ("0", "1"):
+            parsed_y.append(int(s))
+        else:
+            raise ValueError(f"INVALID_BINARY_LABEL at row {i}: {raw_v!r}; expected '0' or '1'")
+    y = np.asarray(parsed_y, dtype=np.int64)
     actions = np.asarray(table[action_col], dtype=object)
     base_actions = np.asarray(table[baseline_action_col], dtype=object) if baseline_action_col else None
     amounts = np.asarray([float(v) for v in table[amount_col]], dtype=np.float64) if amount_col else None

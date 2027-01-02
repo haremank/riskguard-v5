@@ -489,7 +489,7 @@ def test_v720_outcome_events_raw_ess_demo_html_and_csv_pnl(tmp_path: pathlib.Pat
     report_html = demo_dir / "demo_report.html"
     assert scored_csv.exists() and report_html.exists()
     html_txt = report_html.read_text(encoding="utf-8")
-    assert "<svg" in html_txt and "RiskGuard v7.2.0" in html_txt
+    assert "<svg" in html_txt and "RiskGuard v7.2.1" in html_txt
 
     pnl_dir = tmp_path / "pnl72"
     assert cli_main([
@@ -529,7 +529,7 @@ def test_v720_outcome_events_raw_ess_demo_html_and_csv_pnl(tmp_path: pathlib.Pat
     r1 = client.post("/v1/risk/outcome-events", json={
         "event_idempotency_key": "evt_1", "decision_id": "dec_oe1",
         "event_type": "chargeback_filed", "label_state": 1, "delta_loss_amount": 1000.0,
-        "effective_at": "2027-01-10T00:00:00Z",
+        "effective_at": "2026-12-10T00:00:00Z",
     })
     assert r1.status_code == 200 and r1.json()["idempotent_replay"] is False
     r1_rep = client.post("/v1/risk/outcome-events", json={
@@ -540,7 +540,7 @@ def test_v720_outcome_events_raw_ess_demo_html_and_csv_pnl(tmp_path: pathlib.Pat
     r2 = client.post("/v1/risk/outcome-events", json={
         "event_idempotency_key": "evt_2", "decision_id": "dec_oe1",
         "event_type": "partial_recovery", "label_state": 1, "delta_loss_amount": -350.0,
-        "effective_at": "2027-01-20T00:00:00Z",
+        "effective_at": "2026-12-20T00:00:00Z",
     })
     assert r2.status_code == 200
     s_mid = client.get("/v1/risk/outcome-events/summary").json()
@@ -548,7 +548,7 @@ def test_v720_outcome_events_raw_ess_demo_html_and_csv_pnl(tmp_path: pathlib.Pat
     r3 = client.post("/v1/risk/outcome-events", json={
         "event_idempotency_key": "evt_3", "decision_id": "dec_oe1",
         "event_type": "representment_won", "label_state": 0, "delta_loss_amount": -650.0,
-        "effective_at": "2027-02-01T00:00:00Z",
+        "effective_at": "2026-12-28T00:00:00Z",
     })
     assert r3.status_code == 200
     s_end = client.get("/v1/risk/outcome-events/summary").json()

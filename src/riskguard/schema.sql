@@ -116,6 +116,19 @@ BEGIN
     SELECT RAISE(ABORT, 'APPEND_ONLY_VIOLATION: human_overrides cannot be deleted');
 END;
 
+-- agent_traces: strictly immutable audit ledger
+CREATE TRIGGER IF NOT EXISTS trg_agent_traces_immutable_upd
+BEFORE UPDATE ON agent_traces
+BEGIN
+    SELECT RAISE(ABORT, 'IMMUTABLE_VIOLATION: agent_traces cannot be updated');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_agent_traces_immutable_del
+BEFORE DELETE ON agent_traces
+BEGIN
+    SELECT RAISE(ABORT, 'IMMUTABLE_VIOLATION: agent_traces cannot be deleted');
+END;
+
 -- 5-8) rule_candidates: Refusal Safety + approved immutability hard lock (F-03)
 CREATE TRIGGER IF NOT EXISTS trg_rule_refusal_no_revive
 BEFORE UPDATE ON rule_candidates
@@ -144,6 +157,18 @@ CREATE TABLE IF NOT EXISTS circuit_breaker_events (
     reason             TEXT NOT NULL,
     created_at         TEXT NOT NULL
 );
+
+CREATE TRIGGER IF NOT EXISTS trg_cb_events_immutable_upd
+BEFORE UPDATE ON circuit_breaker_events
+BEGIN
+    SELECT RAISE(ABORT, 'IMMUTABLE_VIOLATION: circuit_breaker_events cannot be updated');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_cb_events_immutable_del
+BEFORE DELETE ON circuit_breaker_events
+BEGIN
+    SELECT RAISE(ABORT, 'IMMUTABLE_VIOLATION: circuit_breaker_events cannot be deleted');
+END;
 
 CREATE TABLE IF NOT EXISTS outbox_events (
     event_id           TEXT PRIMARY KEY,

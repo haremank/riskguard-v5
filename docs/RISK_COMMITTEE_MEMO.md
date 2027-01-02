@@ -46,7 +46,7 @@
   - 剔除 `customer_age` 后，`M7` 5% FPR 下 `FPR_Ratio` 由 **`3.1991`（Challenger `with_age`）降至 `2.3250`（`no_age`，降幅 `-27.3%`）**；Champion 由 `3.0864` 降至 `2.4209`；实际运行策略（`rev+rej`）为 **`2.7544`**。
   - **关键合规结论（ECOA / Reg B 勘误）**：仅剔除显式 `customer_age` 列**未能压到 `≤ 1.25` 门限**（主因 BAF 中 `50+` 基线欺诈率为 `<50` 的 `3.04×` 及代理特征相关）。当前状态触发 **P2 公平性预警**。依据 US `ECOA / Regulation B`（`12 CFR 1002`，详见 [ADR-005](adr/ADR-005-label-shift-vs-covariate-cp-and-ecoa-lda.md) 与 [ECOA_LDA_MEMO.md](ECOA_LDA_MEMO.md)），**严禁生产按 `customer_age>=50` 分群设阈值**；合规缓解仅限单一全局阈值 LDA（代理特征裁剪/评估）、低摩擦 `step_up_cap` 替代硬拒与法务签核的人工复核流程。
 - **敏感社会经济特征**：`income`、`employment_status`（及派生 `limit_to_income_proxy`）已从全部 Adverse Action Notice / TreeSHAP Top-3 拒因中硬剔除。
-- **双环 Agent 治理实测（本地 OpenAI-compatible 端点 → `wb/deepseek-v4.1-flash`，`temperature=0`）**：
+- **双环 Agent 治理实测（本地 `OpenAI-compatible 端点` → `wb/deepseek-v4.1-flash`，`temperature=0`）**：
   - `prompt-triage-v1`（基线）：40 次真实调用实测 `pass@1=0.80 / pass^3=0.80 / E3=0.80`（`tokens=26,332/15,563, P50=2.29s, P95=3.52s`），`verifier.py` 真实拦下 5 次违规（4 次自造枚举 + 1 次 `income` 泄露）并安全降级 `fallback=1`。
   - **`prompt-triage-v2`（闭环收紧：显式闭环枚举 + 特征/条款白名单 + 禁词清单 + 1-shot 结构示例）**：40 次真实复测 **`pass@1=1.00 / pass^3=1.00 / E3=1.00`（`20/20`）**（`tokens=44,225/9,282`, `P50=1.69s / P95=2.67s`, 红队 `10/10`, AIDA 逆高危放行拦截 `True`），**已恢复 `≥95%` 门限**。
   - `M5→M6` 产出候选规则（`expression_sha256: 566d9bc0...`；`v1` ID `CAND_2737EA47` / `v2` 最新 ID `CAND_ACFD9A9C`，`M5 FN=501`, `M6 ΔRecall=+33.38%`, `M6 ΔFPR=+26.52%`, 强制留置 `pending_human_approval`）。
@@ -60,3 +60,11 @@
 - **当前建议**：**条件性灰度（Shadow / 仅 `approve`+`step_up_cap` 监控观察）**，暂不建议无人工豁免直接全量开闸——原因：① `Domain AUROC=0.9818` 表明存在显著协变量/缺失率漂移（`M7` 欺诈率 `1.475%` 较训练期 `0.965%` 升 `1.53×`，致 Mondrian 覆盖率从 `90.90%` 滑至 `87.40%`）；② `no_age` `FPR_Ratio=2.3250 > 1.25`。（注：Agent `prompt-triage-v2` 真实评测已从 `80.0%` 修复至 `100.0%`，解除 P0 护栏红灯。）
 - **数据/架构局限**：BAF 无真实时间戳、设备/账户关联图谱、贷后还款或资金成本利率；单机 SQLite WAL/FastAPI 原型。
 - **签批**：`Model Owner: ______` ｜ `Risk Officer: ______` ｜ `Tech Lead: ______` ｜ `决议: [ ] 准予灰度  [x] 驳回/带条件修订观察`
+
+---
+
+## 7. `v7.2.1` 增补摘要（`M7` 历史原件冻结不变）
+- **极端协变量漂移强守卫（`reports/v23_adaptive_cp_m7.json`）**：`v7.2+` 新增截断前 `raw_ess_ratio < 0.05` 强守卫，在 `M7` `raw_ess_ratio=0.0148` 下自动触发 **`CONSERVATIVE_SAFE_MODE`**（拒绝用 `[0.2, 5.0]` 截断伪装覆盖率 `89.99%`），回退至无加权 `87.32%`（Delayed-ACI `87.89%`）。
+- **BAF `M6` 沙盒 Shadow P&L 与 3×3 敏感性（`reports/v72_real_data_benchmarks.json`, `M7` 零接触）**：`20,000` 行假设单价回放较全放行净省 `$83,502.70 (26.46%)`，较 `champion_only_no_rules` 增量净省 **`+$12,559.30 (5.13%)`**（分层 `95% CI [$3,024.07, $22,724.79]`, `p=0.008`）；3×3 `dropout × deterrence` 矩阵 **9/9 角相对现网均正净省**（极端 `25%` 流失 / `0%` 威慑角相对全放行 `-$4,206.50`）。
+- **真实公开文本与事件溯源账本**：`CFPB CC0-1.0`（`31,293` 条，剔除事后 `timely_response`、严格无重叠日期切分）`TF-IDF ROC=0.7890` / `Fusion=0.7923`（`ΔROC=+0.1026 p=0.001` vs 表格；`+0.0032 p=0.15` vs 纯文本；`Live-LLM` 端点离线诚实跳过）。`outcome_events` 已通过 100 笔批量延迟拒付/部分追偿/未来生效过滤/超额冲正计数与并发幂等验证；`agent_traces` 与 `circuit_breaker_events` 已在 SQLite/PG16 补齐不可变触发器。
+- **试点决议建议**：**受控灰度/Shadow `GO`**；全量自动拒件仍须等待外部 **Fair Lending Counsel 书面 `ECOA/Reg B` LDA 签核**、试点期 `50+ vs <50` `step_up_cap` 分群流失报表与目标生产环境 `PG16` 多 worker 压测。
