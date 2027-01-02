@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>RiskGuard v7.2.0 — Interactive Demo Governance Report</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; background: #f6f8fa; color: #1f2328; }
+  .wrap { max-width: 980px; margin: 32px auto; padding: 0 20px; }
+  header { background: #0f172a; color: #f8fafc; padding: 24px 28px; border-radius: 12px; margin-bottom: 20px; }
+  header h1 { margin: 0 0 6px; font-size: 24px; }
+  header p { margin: 0; color: #cbd5e1; font-size: 14px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 20px; }
+  .card { background: #fff; border: 1px solid #d0d7de; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }
+  .kpi .lbl { font-size: 12px; color: #57606a; text-transform: uppercase; letter-spacing: .04em; }
+  .kpi .val { font-size: 26px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .ok { color: #1a7f37; } .warn { color: #9a6700; }
+  svg text { font-family: inherit; font-size: 12px; fill: #24292f; }
+  footer { text-align: center; color: #6e7781; font-size: 12px; margin: 24px 0 40px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>RiskGuard v7.2.0 — Conformal Exposure &amp; Zero-Leakage Governance</h1>
+    <p>Synthetic drift-aware demo stream (600 OOT rows, zero real PII) · Generated 2027-01-02T07:26:27.272892+00:00</p>
+  </header>
+  <div class="grid">
+    <div class="card kpi"><div class="lbl">OOT ROC-AUC / PR-AUC</div><div class="val">0.8389 / 0.4722</div></div>
+    <div class="card kpi"><div class="lbl">Mondrian vs Marginal Y=1</div><div class="val ok">89.6% <span style="color:#57606a;font-size:15px">vs 0.0%</span></div></div>
+    <div class="card kpi"><div class="lbl">Zen vs Python Parity</div><div class="val ok">0 mismatches</div></div>
+    <div class="card kpi"><div class="lbl">Shadow P&amp;L Net Savings</div><div class="val ok">$2,632 (20.4%)</div></div>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;font-size:16px">Minority Class (Fraud Y=1) Conformal Coverage</h2>
+    <svg width="100%" viewBox="0 0 540 96" role="img" aria-label="Mondrian vs Marginal Coverage">
+      <text x="0" y="24">Mondrian CP (class-conditional)</text>
+      <rect x="200" y="10" width="320" height="20" rx="4" fill="#eaeef2"/>
+      <rect x="200" y="10" width="286.7" height="20" rx="4" fill="#0072B2"/>
+      <text x="526" y="24" text-anchor="end">89.6%</text>
+      <text x="0" y="64">Marginal CP (collapsed on minority)</text>
+      <rect x="200" y="50" width="320" height="20" rx="4" fill="#eaeef2"/>
+      <rect x="200" y="50" width="2.0" height="20" rx="4" fill="#D55E00"/>
+      <text x="526" y="64" text-anchor="end">0.0%</text>
+    </svg>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;font-size:16px">Dollar Fraud Leakage Budget (target &le; 15%)</h2>
+    <svg width="100%" viewBox="0 0 540 96" role="img" aria-label="Dollar Leakage">
+      <text x="0" y="24">Static Dollar-CRC (OK)</text>
+      <rect x="200" y="10" width="320" height="20" rx="4" fill="#eaeef2"/>
+      <rect x="200" y="10" width="46.2" height="20" rx="4" fill="#009E73"/>
+      <text x="526" y="24" text-anchor="end">5.77%</text>
+      <text x="0" y="64">Delayed-ACI (43 censored, OK)</text>
+      <rect x="200" y="50" width="320" height="20" rx="4" fill="#eaeef2"/>
+      <rect x="200" y="50" width="46.2" height="20" rx="4" fill="#56B4E9"/>
+      <text x="526" y="64" text-anchor="end">5.77%</text>
+    </svg>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;font-size:16px">Illustrative Shadow P&amp;L vs Approve-All ($12,931.20)</h2>
+    <p style="margin:4px 0;font-size:14px">Fraud Dollars Saved: <strong>$6,452.13</strong> · False-Positive LTV Loss: <strong>$3,214.80</strong> · Ops Cost: <strong>$655.30</strong> · Bureau Saved: <strong>$50.00</strong> · 95% Bootstrap CI: <strong>[$-530.44, $6,918.74]</strong></p>
+  </div>
+  <footer>Generated locally by <code>riskguard demo</code> · MIT License · Zero external CDN or JS dependencies</footer>
+</div>
+</body>
+</html>

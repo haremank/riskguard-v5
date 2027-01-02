@@ -338,6 +338,11 @@ def _cmd_shadow_pnl(args: argparse.Namespace) -> int:
         good_ltv_per_account=float(args.good_ltv),
         manual_review_cost=float(args.review_cost),
         step_up_cost=float(args.step_up_cost),
+        step_up_good_dropout=float(args.step_up_dropout),
+        step_up_fraud_deterrence=float(args.step_up_deterrence),
+        bureau_cost_saved_per_fast_reject=float(args.bureau_saved),
+        analyst_review_catch_rate=float(args.analyst_catch_rate),
+        analyst_good_release_rate=float(args.analyst_release_rate),
     )
     rep = run_shadow_pnl_from_file(
         pathlib.Path(args.data),
@@ -346,6 +351,7 @@ def _cmd_shadow_pnl(args: argparse.Namespace) -> int:
         baseline_action_col=args.baseline_action_col,
         amount_col=args.amount_col,
         econ=econ,
+        n_boot=int(args.bootstrap_iters),
         out_dir=pathlib.Path(args.out_dir) if args.out_dir else None,
     )
     _emit(rep, as_json=args.json)
@@ -521,6 +527,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_pnl.add_argument("--good-ltv", type=float, default=180.0)
     p_pnl.add_argument("--review-cost", type=float, default=8.5)
     p_pnl.add_argument("--step-up-cost", type=float, default=1.2)
+    p_pnl.add_argument("--step-up-dropout", type=float, default=0.08)
+    p_pnl.add_argument("--step-up-deterrence", type=float, default=0.35)
+    p_pnl.add_argument("--bureau-saved", type=float, default=2.5)
+    p_pnl.add_argument("--analyst-catch-rate", type=float, default=0.85)
+    p_pnl.add_argument("--analyst-release-rate", type=float, default=0.94)
+    p_pnl.add_argument("--bootstrap-iters", type=int, default=500)
     p_pnl.add_argument("--out-dir", default=None)
     p_pnl.add_argument("--json", action="store_true", default=False)
     return p

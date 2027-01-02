@@ -2,7 +2,9 @@
 
 **Open-source conformal exposure control & zero-leakage risk governance harness** — built for fraud, credit, and regulated model risk teams (`SR 26-2` / `NIST AI RMF 1.0`).
 
-[中文文档](README.zh-CN.md) · [Case Study: Why We Cut LLMs From Our Fraud Hot Path](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) · [Failure Gallery](docs/FAILURE_GALLERY.md) · [CLI Guide](docs/USAGE_AND_CLI_GUIDE.md) · [License: MIT](LICENSE)
+![License: MIT](https://img.shields.io/badge/License-MIT-green.svg) ![Python 3.11 | 3.12](https://img.shields.io/badge/python-3.11%20%7C%203.12-blue.svg) ![Version](https://img.shields.io/badge/version-7.2.0-0f172a.svg)
+
+[中文文档](README.zh-CN.md) · [Portfolio Summary](docs/PORTFOLIO_EXEC_SUMMARY.md) · [Case Study](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) · [ECOA/LDA Memo](docs/ECOA_LDA_MEMO.md) · [Failure Gallery](docs/FAILURE_GALLERY.md) · [Show HN Kit](docs/SHOW_HN_LAUNCH_KIT.md) · [MIT](LICENSE)
 
 ---
 
@@ -14,11 +16,11 @@ cd riskguard-v5
 uv venv --python 3.12 .venv
 .venv/bin/pip install -e ".[demo,dev]"   # Windows: .venv\Scripts\pip install -e ".[demo,dev]"
 
-# End-to-end synthetic stream: split -> Mondrian CP -> Dollar-CRC / Delayed-ACI -> Zen parity -> Shadow P&L
+# End-to-end synthetic stream -> demo_scored.csv + demo_report.html (inline SVG) + Shadow P&L
 riskguard demo --out-dir ./demo_out
 
-# CRO-ready financial replay over any scored CSV/Parquet
-riskguard shadow-pnl --data ./scored.parquet --out-dir ./pnl_out
+# CRO-ready incremental financial replay with 95% Bootstrap CI (zero polars needed for CSV)
+riskguard shadow-pnl --data ./demo_out/demo_scored.csv --baseline-action-col incumbent_action --amount-col amount --out-dir ./pnl_out
 ```
 
 ---
@@ -33,7 +35,7 @@ Most open-source engines focus on **rules & streaming UI**. Most commercial vend
 | **Marble** (ELv2) / **Osprey** (Go) | Strong | Velocity + Case UI | — | — | — |
 | **Stripe Radar / Sardine / Alloy** | Managed | Consortium + KYC | Black-box | — | Vendor SLA |
 | **MAPIE / NannyML / Evidently** | — | Monitoring UI | Partial | Count-based / Drift only | Offline metrics |
-| **RiskGuard (`v7.1.1`)** | Reuses `zen-engine` (MIT) | Minimal SVG Demo | **SHA-256 Hash-Chain** | **Right-Censored Dollar Budget** | **Public Negative Results** |
+| **RiskGuard (`v7.2.0`)** | Reuses `zen-engine` (MIT) | Single-File SVG Report | **SHA-256 Hash-Chain** | **Right-Censored Dollar Budget** | **Public Negative Results** |
 
 > **When NOT to use RiskGuard**: If you have a small team and need turnkey device fingerprinting, consortium blacklists, KYC vendor orchestration, or chargeback guarantees on day one, buy **Stripe Radar / Sardine / Alloy**.
 
@@ -94,6 +96,10 @@ Additional **non-core reference modules** are retained cleanly in-tree (zero sid
 
 ## Documentation & ADRs
 
+- [docs/PORTFOLIO_EXEC_SUMMARY.md](docs/PORTFOLIO_EXEC_SUMMARY.md) — 90-second Hiring Manager / Staff+ overview
+- [docs/ECOA_LDA_MEMO.md](docs/ECOA_LDA_MEMO.md) — Fair-lending LDA boundary & legal review checklist
+- [docs/SHOW_HN_LAUNCH_KIT.md](docs/SHOW_HN_LAUNCH_KIT.md) — Community launch copy & candid FAQ
+- [examples/custom_model_wrap.py](examples/custom_model_wrap.py) — 25-line drop-in wrapper for your own model
 - [docs/CASE_STUDY_WHY_WE_CUT_LLMS.md](docs/CASE_STUDY_WHY_WE_CUT_LLMS.md) — Empirical post-mortem & community write-up
 - [docs/FAILURE_GALLERY.md](docs/FAILURE_GALLERY.md) — All 7 rejected experiments & caught bugs
 - [docs/USAGE_AND_CLI_GUIDE.md](docs/USAGE_AND_CLI_GUIDE.md) — Full `riskguard` CLI reference

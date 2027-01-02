@@ -110,11 +110,13 @@ def density_ratio_weights_from_domain_prob(
     clip_low: float = 0.2,
     clip_high: float = 5.0,
     min_ess_ratio: float = 0.20,
+    min_raw_ess_ratio: float = 0.05,
     eps: float = 1e-4,
 ) -> dict[str, Any]:
     """Convert adversarial domain classifier probabilities P(T=1|x) to clipped w(x)=P(T|x)/P(S|x).
 
-    Includes Kish ESS guardrail: flags fallback_to_unweighted if ESS ratio drops below `min_ess_ratio`.
+    Checks BOTH unclipped `raw_ess_ratio < min_raw_ess_ratio` AND clipped `clipped_ess_ratio < min_ess_ratio`
+    so clipping `[0.2, 5.0]` can never silently mask extreme covariate shift.
     """
     pd_ = np.clip(np.asarray(p_domain_is_target, dtype=np.float64), eps, 1.0 - eps)
     raw_w = pd_ / (1.0 - pd_)
@@ -125,7 +127,9 @@ def density_ratio_weights_from_domain_prob(
     clipped = clipped / max(float(np.mean(clipped)), eps)
     clip_ess, clip_ess_ratio = compute_effective_sample_size(clipped)
 
-    guard_triggered = bool(clip_ess_ratio < min_ess_ratio or not math.isfinite(clip_ess_ratio))
+    raw_guard_triggered = bool(raw_ess_ratio < min_raw_ess_ratio or not math.isfinite(raw_ess_ratio))
+    clip_guard_triggered = bool(clip_ess_ratio < min_ess_ratio or not math.isfinite(clip_ess_ratio))
+    guard_triggered = raw_guard_triggered or clip_guard_triggered
     effective_w = np.ones_like(clipped) if guard_triggered else clipped
     return {
         "weights": effective_w,
@@ -135,6 +139,11 @@ def density_ratio_weights_from_domain_prob(
         "clipped_ess_ratio": round(clip_ess_ratio, 4),
         "clip_bounds": [clip_low, clip_high],
         "min_ess_ratio_guard": min_ess_ratio,
+        "min_raw_ess_ratio_guard": min_raw_ess_ratio,
+        "raw_ess_guard_triggered": raw_guard_triggered,
         "ess_guard_triggered_fallback": guard_triggered,
         "fallback_mode": "CONSERVATIVE_SAFE_MODE" if guard_triggered else "WEIGHTED_OK",
+        "recommended_action": (
+            "DISABLE_WEIGHTING_FALLBACK_CONSERVATIVE_ACI" if raw_guard_triggered else ("FALLBACK_UNWEIGHTED" if clip_guard_triggered else "KEEP_WEIGHTED_OVERLAY")
+        ),
     }

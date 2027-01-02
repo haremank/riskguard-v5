@@ -44,7 +44,7 @@
 ## 4. 公平性、合规与双环 Agent 治理审查
 - **法定受保护属性 `customer_age`（`50+` vs `<50`）**：
   - 剔除 `customer_age` 后，`M7` 5% FPR 下 `FPR_Ratio` 由 **`3.1991`（Challenger `with_age`）降至 `2.3250`（`no_age`，降幅 `-27.3%`）**；Champion 由 `3.0864` 降至 `2.4209`；实际运行策略（`rev+rej`）为 **`2.7544`**。
-  - **关键合规结论**：仅剔除显式 `customer_age` 列**未能压到 `≤ 1.25` 门限**（主因 BAF 中 `50+` 基线欺诈率为 `<50` 的 `3.04×` 及代理特征相关）。当前状态触发 **P2 公平性预警**，须在上线前经风险委员会签批分群阈值后处理或人工复核豁免策略。
+  - **关键合规结论（ECOA / Reg B 勘误）**：仅剔除显式 `customer_age` 列**未能压到 `≤ 1.25` 门限**（主因 BAF 中 `50+` 基线欺诈率为 `<50` 的 `3.04×` 及代理特征相关）。当前状态触发 **P2 公平性预警**。依据 US `ECOA / Regulation B`（`12 CFR 1002`，详见 [ADR-005](adr/ADR-005-label-shift-vs-covariate-cp-and-ecoa-lda.md) 与 [ECOA_LDA_MEMO.md](ECOA_LDA_MEMO.md)），**严禁生产按 `customer_age>=50` 分群设阈值**；合规缓解仅限单一全局阈值 LDA（代理特征裁剪/评估）、低摩擦 `step_up_cap` 替代硬拒与法务签核的人工复核流程。
 - **敏感社会经济特征**：`income`、`employment_status`（及派生 `limit_to_income_proxy`）已从全部 Adverse Action Notice / TreeSHAP Top-3 拒因中硬剔除。
 - **双环 Agent 治理实测（本地 OpenAI-compatible 端点 → `wb/deepseek-v4.1-flash`，`temperature=0`）**：
   - `prompt-triage-v1`（基线）：40 次真实调用实测 `pass@1=0.80 / pass^3=0.80 / E3=0.80`（`tokens=26,332/15,563, P50=2.29s, P95=3.52s`），`verifier.py` 真实拦下 5 次违规（4 次自造枚举 + 1 次 `income` 泄露）并安全降级 `fallback=1`。

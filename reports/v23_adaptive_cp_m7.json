@@ -1,5 +1,5 @@
 {
-  "generated_at": "2027-01-02T06:18:46.337632+00:00",
+  "generated_at": "2027-01-02T07:26:25.095218+00:00",
   "audit_type": "post_blind_readonly_diagnostic",
   "domain_classifier_m5_vs_m7_auroc": 0.9815,
   "density_ratio_ess_audit": {
@@ -10,9 +10,13 @@
       5.0
     ],
     "min_ess_ratio_guard": 0.2,
-    "ess_guard_triggered_fallback": false,
+    "min_raw_ess_ratio_guard": 0.05,
+    "raw_ess_guard_triggered": true,
+    "ess_guard_triggered_fallback": true,
+    "fallback_mode": "CONSERVATIVE_SAFE_MODE",
+    "recommended_action": "DISABLE_WEIGHTING_FALLBACK_CONSERVATIVE_ACI",
     "raw_ess_warning": true,
-    "raw_ess_note": "EXTREME_COVARIATE_SHIFT: unclipped ESS < 5%; clipping [0.2, 5.0] bounds variance but does NOT restore full importance-weighting reliability."
+    "raw_ess_note": "EXTREME_COVARIATE_SHIFT: unclipped ESS < 5%; auto-fallback triggered — clipping [0.2, 5.0] must NOT mask importance-weighting collapse."
   },
   "fixed_mondrian_m5_on_m7": {
     "q0": 0.03821339,
@@ -24,19 +28,19 @@
     "empty_set_rate": 0.0
   },
   "weighted_mondrian_on_m7": {
-    "q0": 0.03546771,
-    "q1": 0.99756439,
+    "q0": 0.03820978,
+    "q1": 0.9963252,
     "n0": 117912,
     "n1": 1411,
-    "class0_ess": 27405.7,
-    "class0_ess_ratio": 0.2324,
-    "class1_ess": 342.81,
-    "class1_ess_ratio": 0.243,
+    "class0_ess": 117912.0,
+    "class0_ess_ratio": 1.0,
+    "class1_ess": 1411.0,
+    "class1_ess_ratio": 1.0,
     "test_weight_bound": 0.0,
-    "marginal_coverage": 0.952366,
-    "class0_coverage": 0.953152,
-    "class1_coverage": 0.89986,
-    "gray_zone_rate": 0.280289,
+    "marginal_coverage": 0.956011,
+    "class0_coverage": 0.95725,
+    "class1_coverage": 0.873249,
+    "gray_zone_rate": 0.223754,
     "empty_set_rate": 0.0
   },
   "delayed_aci_on_m7": {

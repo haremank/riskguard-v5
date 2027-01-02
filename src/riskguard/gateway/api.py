@@ -112,6 +112,33 @@ class OutcomeRequest(BaseModel):
         return dt.astimezone(UTC).isoformat()
 
 
+class OutcomeEventRequest(BaseModel):
+    """Append-only event-sourced outcome update (chargebacks, representment wins, reversals, partial recoveries)."""
+
+    event_idempotency_key: str = Field(min_length=1, max_length=128)
+    decision_id: str = Field(min_length=1, max_length=128)
+    event_type: str = Field(
+        pattern="^(chargeback_filed|representment_won|chargeback_reversed|partial_recovery|analyst_relabel|matured_clean)$"
+    )
+    label_state: int = Field(ge=0, le=1)
+    delta_loss_amount: float
+    effective_at: str | None = None
+    label_source: str = Field(default="chargeback_feed", min_length=2, max_length=64)
+
+    @field_validator("effective_at")
+    @classmethod
+    def _validate_eff_ts(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        s = v.strip()
+        if not s:
+            return None
+        dt = datetime.fromisoformat(s)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC).isoformat()
+
+
 def resolve_active_rules_path(default_path: pathlib.Path | None = None) -> pathlib.Path:
     """Resolve active rules YAML via atomic `configs/rules_active.json` pointer when present."""
     fallback = default_path or (REPO_ROOT / "configs" / "hard_rules_v1.yaml")
@@ -137,8 +164,8 @@ class GatewayContext:
         self,
         *,
         db_path: str | pathlib.Path,
-        champion: PDOScorecard,
-        challenger: MonotoneLightGBMChallenger,
+        champion: PDOScorecard | None,
+        challenger: MonotoneLightGBMChallenger | None,
         policy: PolicyParams,
         rules_path: pathlib.Path,
         kill_switch_path: pathlib.Path,
@@ -366,7 +393,7 @@ def _row_to_response(row: sqlite3.Row, *, idempotent_replay: bool, redacted_fiel
 def create_app(ctx: GatewayContext | None = None) -> FastAPI:
     from riskguard.gateway.dashboard_routes import create_dashboard_router
 
-    app = FastAPI(title="RiskGuard v7.1.1 Decision Gateway", version="7.1.1")
+    app = FastAPI(title="RiskGuard v7.2.0 Decision Gateway", version="7.2.0")
     app.state.ctx = ctx
     app.include_router(create_dashboard_router())
 
@@ -1113,13 +1140,110 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
         mode, llm_enabled = c.read_kill_switch()
         return {"ok": True, "kill_switch_mode": mode, "llm_triage_enabled": llm_enabled}
 
+    @app.post("/v1/risk/outcome-events")
+    def record_outcome_event(req: OutcomeEventRequest, request: Request, response: Response) -> dict[str, Any]:
+        """Append immutable outcome lifecycle event (supports reversals, representment wins & partial recoveries)."""
+        c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_SERVICE, ROLE_OFFICER}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        if not math.isfinite(req.delta_loss_amount):
+            raise HTTPException(status_code=422, detail="delta_loss_amount must be finite")
+        now_iso = datetime.now(UTC).isoformat()
+        eff_ts = req.effective_at or now_iso
+        event_id = f"oe_{uuid.uuid4().hex[:16]}"
+        with c.db_lock:
+            existing = c.conn.execute(
+                "SELECT * FROM outcome_events WHERE event_idempotency_key = ?",
+                (req.event_idempotency_key,),
+            ).fetchone()
+        if existing is not None:
+            response.headers["X-Idempotent-Replay"] = "true"
+            return {**dict(existing), "idempotent_replay": True}
+        with c.db_lock, immediate_tx(c.conn):
+            dec = c.conn.execute("SELECT decision_id FROM decisions WHERE decision_id = ?", (req.decision_id,)).fetchone()
+            if dec is None:
+                raise HTTPException(status_code=404, detail=f"Decision not found: {req.decision_id}")
+            c.conn.execute(
+                """
+                INSERT INTO outcome_events (
+                    event_id, event_idempotency_key, decision_id, event_type,
+                    label_state, delta_loss_amount, effective_at, label_source, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    event_id, req.event_idempotency_key, req.decision_id, req.event_type,
+                    int(req.label_state), float(req.delta_loss_amount), eff_ts, req.label_source, now_iso,
+                ),
+            )
+            enqueue_outbox_event(
+                c.conn,
+                event_type="OutcomeEventRecorded",
+                aggregate_id=req.decision_id,
+                payload={
+                    "event_id": event_id,
+                    "event_type": req.event_type,
+                    "label_state": int(req.label_state),
+                    "delta_loss_amount": float(req.delta_loss_amount),
+                },
+            )
+        return {
+            "event_id": event_id,
+            "event_idempotency_key": req.event_idempotency_key,
+            "decision_id": req.decision_id,
+            "event_type": req.event_type,
+            "label_state": int(req.label_state),
+            "delta_loss_amount": float(req.delta_loss_amount),
+            "effective_at": eff_ts,
+            "idempotent_replay": False,
+        }
+
+    @app.get("/v1/risk/outcome-events/summary")
+    def outcome_events_summary(request: Request) -> dict[str, Any]:
+        """Reconcile net realized fraud loss & latest label state across chargebacks, reversals & recoveries."""
+        c = get_ctx()
+        authenticate_request(
+            request,
+            allowed_roles=frozenset({ROLE_ANALYST, ROLE_OFFICER, ROLE_AUDITOR, ROLE_SERVICE}),
+            revocation_conn=c.conn,
+            revocation_lock=c.db_lock,
+        )
+        with c.db_lock:
+            rows = c.conn.execute(
+                """
+                SELECT decision_id, label_state, delta_loss_amount, effective_at, rowid
+                FROM outcome_events
+                ORDER BY decision_id ASC, effective_at ASC, rowid ASC
+                """
+            ).fetchall()
+        latest_state: dict[str, int] = {}
+        net_loss_by_dec: dict[str, float] = {}
+        for r in rows:
+            did = str(r["decision_id"])
+            latest_state[did] = int(r["label_state"])
+            net_loss_by_dec[did] = net_loss_by_dec.get(did, 0.0) + float(r["delta_loss_amount"])
+        n_dec = len(latest_state)
+        n_fraud = sum(1 for v in latest_state.values() if v == 1)
+        net_total = sum(max(0.0, v) for v in net_loss_by_dec.values())
+        return {
+            "n_events": len(rows),
+            "n_decisions_with_events": n_dec,
+            "n_net_fraud": n_fraud,
+            "net_fraud_rate": round(n_fraud / n_dec, 6) if n_dec > 0 else None,
+            "net_fraud_loss": round(net_total, 2),
+        }
+
     @app.post("/v1/manifest/evaluate")
     def manifest_evaluate(
         features: dict[str, Any],
         request: Request,
+        response: Response,
         idempotency_key_hdr: str | None = Header(default=None, alias="Idempotency-Key"),
     ) -> dict[str, Any]:
-        """Evaluate via pluggable ArtifactManifest predictor WITH full JWT revocation, CSRF, redaction & immutable audit."""
+        """Evaluate via pluggable ArtifactManifest predictor WITH full idempotency, kill-switch, outbox, metrics, JWT revocation & audit."""
         c = get_ctx()
         authenticate_request(
             request,
@@ -1131,39 +1255,77 @@ def create_app(ctx: GatewayContext | None = None) -> FastAPI:
             raise HTTPException(status_code=503, detail="MANIFEST_PREDICTOR_NOT_CONFIGURED")
         t0 = time.perf_counter()
         clean_raw, redacted_fields = redact_audit_payload(features)
-        res = c._manifest_predictor.predict_one(clean_raw)
-        latency_ms = round((time.perf_counter() - t0) * 1000.0, 4)
         idem_key = (idempotency_key_hdr or str(features.get("idempotency_key") or "")).strip() or f"mf_{uuid.uuid4().hex[:16]}"
         feat_sha = compute_feature_sha256(clean_raw)
+
+        with c.db_lock:
+            existing = c.conn.execute("SELECT * FROM decisions WHERE idempotency_key = ?", (idem_key,)).fetchone()
+        if existing is not None:
+            if existing["feature_sha256"] != feat_sha:
+                raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT")
+            response.headers["X-Idempotent-Replay"] = "true"
+            return _row_to_response(existing, idempotent_replay=True, redacted_fields=redacted_fields)
+
+        mode, _ = c.read_kill_switch()
+        res = c._manifest_predictor.predict_one(clean_raw)
+        action = str(res.get("action", "manual_review"))
+        if mode == "rules_only" and action == "approve":
+            action = "manual_review"
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 4)
         decision_id = f"dec_{uuid.uuid4().hex[:16]}"
         trace_id = f"tr_{uuid.uuid4().hex[:16]}"
         now_iso = datetime.now(UTC).isoformat()
         prob_val = res.get("prob")
-        with c.db_lock, immediate_tx(c.conn):
-            c.conn.execute(
-                """
-                INSERT INTO decisions (
-                    decision_id, idempotency_key, request_month, features_json, feature_sha256,
-                    model_version, rule_version, policy_version, prompt_version,
-                    champion_score, champion_prob, challenger_prob, conformal_set, action,
-                    limit_multiplier, effective_limit, appeal_eligibility, priority_level,
-                    hard_rule_hits_json, shadow_rule_hits_json, reason_codes_json, kill_switch_mode,
-                    latency_ms, trace_id, amount_proxy, created_at
-                ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?, 1.0, ?, NULL, ?, '[]', '[]', ?, 'normal', ?, ?, NULL, ?)
-                """,
-                (
-                    decision_id, idem_key, json.dumps(clean_raw, sort_keys=True, default=str), feat_sha,
-                    str(res.get("model_version", "manifest")), f"rules-{res.get('dataset_id', 'generic')}",
-                    str(res.get("policy_version", "manifest-v1")), None,
-                    float(prob_val) if prob_val is not None else None,
-                    float(prob_val) if prob_val is not None else None,
-                    str(res.get("conformal_set", "{0,1}")), str(res.get("action", "manual_review")),
-                    res.get("effective_limit"), str(res.get("priority_level", "MANIFEST")),
-                    json.dumps(res.get("reason_codes") or [], ensure_ascii=True),
-                    latency_ms, trace_id, now_iso,
-                ),
-            )
-        return {**res, "decision_id": decision_id, "idempotency_key": idem_key, "redacted_fields": redacted_fields, "latency_ms": latency_ms}
+        try:
+            with c.db_lock, immediate_tx(c.conn):
+                c.conn.execute(
+                    """
+                    INSERT INTO decisions (
+                        decision_id, idempotency_key, request_month, features_json, feature_sha256,
+                        model_version, rule_version, policy_version, prompt_version,
+                        champion_score, champion_prob, challenger_prob, conformal_set, action,
+                        limit_multiplier, effective_limit, appeal_eligibility, priority_level,
+                        hard_rule_hits_json, shadow_rule_hits_json, reason_codes_json, kill_switch_mode,
+                        latency_ms, trace_id, amount_proxy, created_at
+                    ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, 0.0, ?, ?, ?, ?, ?, ?, NULL, ?, '[]', '[]', ?, ?, ?, ?, NULL, ?)
+                    """,
+                    (
+                        decision_id, idem_key, json.dumps(clean_raw, sort_keys=True, default=str), feat_sha,
+                        str(res.get("model_version", "manifest")), f"rules-{res.get('dataset_id', 'generic')}",
+                        str(res.get("policy_version", "manifest-v1")), None,
+                        float(prob_val) if prob_val is not None else None,
+                        float(prob_val) if prob_val is not None else None,
+                        str(res.get("conformal_set", "{0,1}")), action,
+                        0.0 if action in ("manual_review", "reject") else (0.5 if action == "step_up_cap" else 1.0),
+                        res.get("effective_limit"), str(res.get("priority_level", "MANIFEST")),
+                        json.dumps(res.get("reason_codes") or [], ensure_ascii=True),
+                        mode, latency_ms, trace_id, now_iso,
+                    ),
+                )
+                if action != "approve":
+                    enqueue_outbox_event(
+                        c.conn,
+                        event_type="DecisionFlagged",
+                        aggregate_id=decision_id,
+                        payload={"decision_id": decision_id, "action": action, "dataset_id": res.get("dataset_id")},
+                    )
+        except sqlite3.IntegrityError as exc:
+            if "idempotency_key" not in str(exc):
+                raise HTTPException(status_code=500, detail=f"AUDIT_DB_INTEGRITY_ERROR: {exc}") from exc
+            raise HTTPException(status_code=409, detail="IDEMPOTENCY_CONFLICT") from exc
+
+        c.metrics.decisions_total.labels(action=action, kill_switch_mode=mode).inc()
+        c.metrics.decision_latency_s.observe(latency_ms / 1000.0)
+        return {
+            **res,
+            "action": action,
+            "kill_switch_mode": mode,
+            "decision_id": decision_id,
+            "idempotency_key": idem_key,
+            "idempotent_replay": False,
+            "redacted_fields": redacted_fields,
+            "latency_ms": latency_ms,
+        }
 
     @app.post("/v1/platform/rules/evaluate-zen")
     def evaluate_rules_via_zen(features: dict[str, Any], request: Request) -> dict[str, Any]:
@@ -1199,8 +1361,10 @@ app = create_app()
 def create_manifest_app(
     artifact_manifest_path: str | pathlib.Path | None = None,
     dataset_id: str | None = None,
+    *,
+    db_path: str | pathlib.Path | None = None,
 ) -> FastAPI:
-    """Fail-closed factory attaching a verified ArtifactManifest predictor onto the FULL governed create_app()."""
+    """Fail-closed BYOM factory attaching a verified ArtifactManifest predictor WITHOUT requiring BAF models."""
     from riskguard.data.manifest import SchemaRegistry
     from riskguard.gateway.universal_serving import GenericManifestPredictor
 
@@ -1212,6 +1376,14 @@ def create_manifest_app(
     mpath = pathlib.Path(mpath_raw)
     manifest = SchemaRegistry().get(ds_id)
     predictor = GenericManifestPredictor.load_from_dir(mpath.parent, expected_dataset_manifest=manifest)
-    ctx = load_default_context()
+    target_db = db_path or (REPO_ROOT / "reports" / "artifacts" / f"riskguard_{ds_id}.db")
+    ctx = GatewayContext(
+        db_path=target_db,
+        champion=None,
+        challenger=None,
+        policy=predictor.policy_params,
+        rules_path=resolve_active_rules_path(REPO_ROOT / "configs" / "hard_rules_v1.yaml"),
+        kill_switch_path=REPO_ROOT / "configs" / "kill_switch.yaml",
+    )
     ctx._manifest_predictor = predictor
     return create_app(ctx)

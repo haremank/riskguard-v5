@@ -248,3 +248,32 @@ CREATE TABLE IF NOT EXISTS gateway_runtime_state (
     state_value        TEXT NOT NULL,
     updated_at         TEXT NOT NULL
 );
+
+-- v7.2 Append-only event-sourced outcome ledger (supports chargebacks, representment wins, reversals & partial recoveries)
+CREATE TABLE IF NOT EXISTS outcome_events (
+    event_id              TEXT PRIMARY KEY,
+    event_idempotency_key TEXT UNIQUE NOT NULL,
+    decision_id           TEXT NOT NULL REFERENCES decisions(decision_id),
+    event_type            TEXT NOT NULL CHECK (event_type IN (
+        'chargeback_filed', 'representment_won', 'chargeback_reversed', 'partial_recovery', 'analyst_relabel', 'matured_clean'
+    )),
+    label_state           INTEGER NOT NULL CHECK (label_state IN (0, 1)),
+    delta_loss_amount     REAL NOT NULL,
+    effective_at          TEXT NOT NULL,
+    label_source          TEXT NOT NULL,
+    created_at            TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_outcome_events_decision_eff ON outcome_events(decision_id, effective_at);
+
+CREATE TRIGGER IF NOT EXISTS trg_outcome_events_immutable_upd
+BEFORE UPDATE ON outcome_events
+BEGIN
+    SELECT RAISE(ABORT, 'IMMUTABLE_VIOLATION: outcome_events cannot be updated');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_outcome_events_immutable_del
+BEFORE DELETE ON outcome_events
+BEGIN
+    SELECT RAISE(ABORT, 'IMMUTABLE_VIOLATION: outcome_events cannot be deleted');
+END;

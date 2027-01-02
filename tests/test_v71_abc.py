@@ -462,3 +462,97 @@ def test_v711_round2_hardening_regressions(tmp_path: pathlib.Path) -> None:
         assert snap.cnt_1h == 5
     finally:
         sq.close()
+
+
+def test_v720_outcome_events_raw_ess_demo_html_and_csv_pnl(tmp_path: pathlib.Path) -> None:
+    from riskguard.gateway.api import GatewayContext, create_app
+    from riskguard.governance.shadow_pnl import run_shadow_pnl_from_file
+    from riskguard.modeling.shift_estimators import (
+        density_ratio_weights_from_domain_prob,
+    )
+    from tests.conftest import make_test_auth_headers
+
+    # 1) raw_ess_ratio < 0.05 triggers hard fallback EVEN IF clipped_ess_ratio >= 0.20!
+    extreme_dom = np.concatenate([np.full(990, 0.01), np.full(10, 0.995)])
+    w_info = density_ratio_weights_from_domain_prob(extreme_dom, clip_low=0.2, clip_high=5.0, min_ess_ratio=0.20)
+    assert w_info["raw_ess_ratio"] < 0.05
+    assert w_info["raw_ess_guard_triggered"] is True
+    assert w_info["ess_guard_triggered_fallback"] is True
+    assert w_info["fallback_mode"] == "CONSERVATIVE_SAFE_MODE"
+    assert w_info["recommended_action"] == "DISABLE_WEIGHTING_FALLBACK_CONSERVATIVE_ACI"
+    assert np.allclose(w_info["weights"], 1.0)
+
+    # 2) demo outputs demo_scored.csv + demo_report.html and chains seamlessly into shadow-pnl (stdlib CSV)
+    demo_dir = tmp_path / "demo72"
+    assert cli_main(["demo", "--out-dir", str(demo_dir), "--rows", "1800"]) == 0
+    scored_csv = demo_dir / "demo_scored.csv"
+    report_html = demo_dir / "demo_report.html"
+    assert scored_csv.exists() and report_html.exists()
+    html_txt = report_html.read_text(encoding="utf-8")
+    assert "<svg" in html_txt and "RiskGuard v7.2.0" in html_txt
+
+    pnl_dir = tmp_path / "pnl72"
+    assert cli_main([
+        "shadow-pnl", "--data", str(scored_csv),
+        "--baseline-action-col", "incumbent_action", "--amount-col", "amount",
+        "--bootstrap-iters", "200", "--out-dir", str(pnl_dir),
+    ]) == 0
+    pnl_data = json.loads((pnl_dir / "shadow_pnl.json").read_text(encoding="utf-8"))
+    assert "bootstrap" in pnl_data["riskguard_tiered"] and "incumbent_comparison" in pnl_data
+
+    # Fail-closed on explicit missing column names
+    with pytest.raises(ValueError, match="MISSING_COLUMN\\(baseline_action_col\\)"):
+        run_shadow_pnl_from_file(scored_csv, baseline_action_col="no_such_col")
+    with pytest.raises(ValueError, match="MISSING_COLUMN\\(amount_col\\)"):
+        run_shadow_pnl_from_file(scored_csv, amount_col="no_such_amt")
+
+    # 3) outcome_events append-only lifecycle (chargeback + partial recovery + representment reversal + idempotent replay)
+    ctx = GatewayContext(
+        db_path=tmp_path / "oe.db",
+        champion=None,
+        challenger=None,
+        policy=PolicyParams(tau_rej=0.4, tau_rev=0.15, tau_step=0.05, q0=0.04, q1=0.99),
+        rules_path=pathlib.Path("configs/hard_rules_v1.yaml"),
+        kill_switch_path=pathlib.Path("configs/kill_switch.yaml"),
+    )
+    ctx.conn.execute(
+        """
+        INSERT INTO decisions (
+            decision_id, idempotency_key, request_month, features_json, feature_sha256,
+            model_version, rule_version, policy_version, champion_score, conformal_set,
+            action, limit_multiplier, reason_codes_json, kill_switch_mode, latency_ms, trace_id, created_at
+        ) VALUES ('dec_oe1', 'ik_oe1', 0, '{}', 'sha', 'm', 'r', 'p', 0.0, '{0}',
+                  'approve', 1.0, '[]', 'normal', 1.0, 'tr', '2027-01-01T00:00:00+00:00')
+        """
+    )
+    client = TestClient(create_app(ctx), headers=make_test_auth_headers("risk_officer", "oe_officer"))
+    r1 = client.post("/v1/risk/outcome-events", json={
+        "event_idempotency_key": "evt_1", "decision_id": "dec_oe1",
+        "event_type": "chargeback_filed", "label_state": 1, "delta_loss_amount": 1000.0,
+        "effective_at": "2027-01-10T00:00:00Z",
+    })
+    assert r1.status_code == 200 and r1.json()["idempotent_replay"] is False
+    r1_rep = client.post("/v1/risk/outcome-events", json={
+        "event_idempotency_key": "evt_1", "decision_id": "dec_oe1",
+        "event_type": "chargeback_filed", "label_state": 1, "delta_loss_amount": 1000.0,
+    })
+    assert r1_rep.status_code == 200 and r1_rep.json()["idempotent_replay"] is True
+    r2 = client.post("/v1/risk/outcome-events", json={
+        "event_idempotency_key": "evt_2", "decision_id": "dec_oe1",
+        "event_type": "partial_recovery", "label_state": 1, "delta_loss_amount": -350.0,
+        "effective_at": "2027-01-20T00:00:00Z",
+    })
+    assert r2.status_code == 200
+    s_mid = client.get("/v1/risk/outcome-events/summary").json()
+    assert s_mid["n_events"] == 2 and s_mid["n_net_fraud"] == 1 and s_mid["net_fraud_loss"] == 650.0
+    r3 = client.post("/v1/risk/outcome-events", json={
+        "event_idempotency_key": "evt_3", "decision_id": "dec_oe1",
+        "event_type": "representment_won", "label_state": 0, "delta_loss_amount": -650.0,
+        "effective_at": "2027-02-01T00:00:00Z",
+    })
+    assert r3.status_code == 200
+    s_end = client.get("/v1/risk/outcome-events/summary").json()
+    assert s_end["n_net_fraud"] == 0 and s_end["net_fraud_loss"] == 0.0
+    with pytest.raises(sqlite3.IntegrityError):
+        ctx.conn.execute("DELETE FROM outcome_events WHERE event_idempotency_key = 'evt_1'")
+    ctx.conn.close()

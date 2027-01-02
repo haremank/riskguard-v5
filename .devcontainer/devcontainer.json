@@ -1,0 +1,10 @@
+{
+  "name": "RiskGuard v7.2.0 Demo",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "postCreateCommand": "pip install -e \".[demo,dev]\" && riskguard demo --out-dir ./demo_out",
+  "customizations": {
+    "vscode": {
+      "extensions": ["ms-python.python", "charliermarsh.ruff"]
+    }
+  }
+}

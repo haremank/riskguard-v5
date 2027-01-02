@@ -95,11 +95,15 @@ def run_adaptive_cp_m7(out_path: pathlib.Path | None = None) -> dict[str, Any]:
             "clipped_ess_ratio": w_info["clipped_ess_ratio"],
             "clip_bounds": w_info["clip_bounds"],
             "min_ess_ratio_guard": w_info["min_ess_ratio_guard"],
+            "min_raw_ess_ratio_guard": w_info["min_raw_ess_ratio_guard"],
+            "raw_ess_guard_triggered": w_info["raw_ess_guard_triggered"],
             "ess_guard_triggered_fallback": w_info["ess_guard_triggered_fallback"],
+            "fallback_mode": w_info["fallback_mode"],
+            "recommended_action": w_info["recommended_action"],
             "raw_ess_warning": bool(float(w_info["raw_ess_ratio"]) < 0.05),
             "raw_ess_note": (
-                "EXTREME_COVARIATE_SHIFT: unclipped ESS < 5%; clipping [0.2, 5.0] bounds variance "
-                "but does NOT restore full importance-weighting reliability."
+                "EXTREME_COVARIATE_SHIFT: unclipped ESS < 5%; auto-fallback triggered — clipping [0.2, 5.0] "
+                "must NOT mask importance-weighting collapse."
                 if float(w_info["raw_ess_ratio"]) < 0.05
                 else "OK"
             ),

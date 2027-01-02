@@ -1,4 +1,4 @@
-# RiskGuard（`v7.1.1` 中文版）
+# RiskGuard（`v7.2.0` 中文版）
 
 **开源共形敞口控制与零泄露风控治理底座** —— 面向反欺诈、信用评分与持牌机构模型风险管理（`SR 26-2` / `NIST AI RMF 1.0`）。
 
@@ -14,11 +14,11 @@ cd riskguard-v5
 uv venv --python 3.12 .venv
 .venv/bin/pip install -e ".[demo,dev]"   # Windows: .venv\Scripts\pip install -e ".[demo,dev]"
 
-# 自动生成脱敏合成流 -> 零泄露切分 -> Mondrian CP -> Dollar-CRC/Delayed-ACI -> Zen 规则一致性 -> Shadow P&L
+# 自动生成脱敏合成流 -> 零泄露切分 -> Mondrian CP -> Dollar-CRC/Delayed-ACI -> Zen 一致性 -> demo_scored.csv + demo_report.html
 riskguard demo --out-dir ./demo_out
 
-# 对任意打分 CSV/Parquet 输出 CRO 级财务损益回放报告
-riskguard shadow-pnl --data ./scored.parquet --out-dir ./pnl_out
+# 对 demo_scored.csv 输出带 95% Bootstrap CI 与现网策略对比的 Shadow P&L 财务回放报告
+riskguard shadow-pnl --data ./demo_out/demo_scored.csv --baseline-action-col incumbent_action --amount-col amount --out-dir ./pnl_out
 ```
 
 ---
@@ -28,13 +28,16 @@ riskguard shadow-pnl --data ./scored.parquet --out-dir ./pnl_out
 - **GoRules Zen / Marble / Osprey**：强在规则可视化与实时流式速度聚合，但不自带零泄露盲测锁、校准概率或金额预算共形风险控制。
 - **Stripe Radar / Sardine / Alloy**：强在跨商户联盟黑名单、设备指纹、KYC 连接器与托管 SLA，缺白盒可控与私有化审计灵活性。
 - **MAPIE / NannyML / Evidently**：专注离线共形分位或事后漂移监测，不覆盖金融拒付的右删失延迟反馈和 `DENY_OVERRIDES` 决策网关。
-- **RiskGuard (`v7.1.0`)**：补上模型和生产治理之间最关键的那一层——**哈希链防偷看锁 + 右删失金额预算控制（`Dollar-CRC` / `Delayed-ACI`）+ 0-LLM 亚毫秒确定性热路径 + 不可变审计与延迟标签回流 + 公开负结果纪律**。
+- **RiskGuard (`v7.2.0`)**：补上模型和生产治理之间最关键的那一层——**哈希链防偷看锁 + 右删失金额预算控制（`Dollar-CRC` / `Delayed-ACI`）+ 0-LLM 亚毫秒确定性内核 + `outcome_events` 事件溯源账本 + 公开负结果纪律**。
 
 > **何时不该选 RiskGuard**：小团队且急需开箱即用设备指纹、联防黑名单和拒付包赔时，直接采购 `Stripe Radar / Sardine / Alloy` 总成本更低。
 
 ---
 
-## `v7.1.0` 关键升级与真实基准
+## `v7.2.0` 关键升级与真实基准
+
+![M7 模型对比](docs/assets/fig1_m7_model_comparison.png)
+![Mondrian vs Marginal 共形覆盖率](docs/assets/fig2_mondrian_vs_marginal.png)
 
 1. **规则引擎双路径彻底对齐**：[zen_rules.py](src/riskguard/gateway/zen_rules.py) 与 [decision_core.py](src/riskguard/gateway/decision_core.py) 共享拓扑排序、`expires_at` TTL（非法 TTL Fail-Closed）、`canary` 路由键缺失 Fail-Closed 与 `shadow` 隔离；差分测试逐笔校验 0 不一致。
 2. **诚实口径防自嗨**：`Dollar-CRC` 默认 `min_positives=50`，自动标注 `UNDERPOWERED` / `DEGENERATE_ALL_REJECT`（杜绝 `0%` 放行还标 `budget_satisfied=true`）；`WeightedMondrianCP` 暴露 `raw_ess_warning`（`M7` 原始 `ESS=0.0148`）。

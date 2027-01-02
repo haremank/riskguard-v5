@@ -10,6 +10,8 @@ Showcases RiskGuard's full governance loop without downloading Kaggle datasets:
 """
 from __future__ import annotations
 
+import csv
+import html
 import json
 import pathlib
 from datetime import UTC, datetime
@@ -207,8 +209,15 @@ def run_demo(*, out_dir: pathlib.Path, n_rows: int = 3600, seed: int = 42) -> di
         if dec.shadow_rule_hits:
             shadow_hits += 1
 
-    # 4) Shadow P&L financial summary
+    # 4) Shadow P&L financial summary + zero-dependency CSV export for seamless `riskguard shadow-pnl`
     pnl = compute_shadow_pnl(y_oot, np.array(actions), amounts=amt_oot, econ=UnitEconomics())
+    scored_csv = out_dir / "demo_scored.csv"
+    with scored_csv.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["fraud_bool", "prob", "action", "incumbent_action", "amount"])
+        for k in range(len(oot_idx)):
+            inc_act = "reject" if p_oot[k] >= 0.30 else "approve"
+            writer.writerow([int(y_oot[k]), round(float(p_oot[k]), 6), actions[k], inc_act, float(amt_oot[k])])
 
     report: dict[str, Any] = {
         "ok": True,
@@ -241,4 +250,92 @@ def run_demo(*, out_dir: pathlib.Path, n_rows: int = 3600, seed: int = 42) -> di
     }
     (out_dir / "demo_summary.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     (out_dir / "demo_shadow_pnl.md").write_text(render_shadow_pnl_markdown(pnl), encoding="utf-8")
+    (out_dir / "demo_report.html").write_text(_render_demo_html(report), encoding="utf-8")
     return report
+
+
+def _render_demo_html(rep: dict[str, Any]) -> str:
+    """Zero-dependency single-file HTML report with inline semantic SVG (GitHub Pages ready)."""
+    cc = rep["conformal_comparison"]
+    mond = float(cc["mondrian_minority_coverage"]) * 100.0
+    marg = float(cc["marginal_minority_coverage"]) * 100.0
+    crc = rep["dollar_crc_oot"]
+    aci = rep["censored_delayed_aci_oot"]
+    par = rep["rule_engine_parity"]
+    pnl = rep["shadow_pnl"]["riskguard_tiered"]
+    base = rep["shadow_pnl"]["baseline_approve_all"]
+    ts = html.escape(str(rep["generated_at"]))
+
+    mond_w = max(2.0, min(320.0, mond * 3.2))
+    marg_w = max(2.0, min(320.0, marg * 3.2))
+    aci_leak_w = max(2.0, min(320.0, float(aci["overall_dollar_leakage_rate"]) * 100.0 * 8.0))
+    crc_leak_w = max(2.0, min(320.0, float(crc["dollar_leakage_rate"]) * 100.0 * 8.0))
+
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>RiskGuard v7.2.0 — Interactive Demo Governance Report</title>
+<style>
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; background: #f6f8fa; color: #1f2328; }}
+  .wrap {{ max-width: 980px; margin: 32px auto; padding: 0 20px; }}
+  header {{ background: #0f172a; color: #f8fafc; padding: 24px 28px; border-radius: 12px; margin-bottom: 20px; }}
+  header h1 {{ margin: 0 0 6px; font-size: 24px; }}
+  header p {{ margin: 0; color: #cbd5e1; font-size: 14px; }}
+  .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 20px; }}
+  .card {{ background: #fff; border: 1px solid #d0d7de; border-radius: 10px; padding: 18px 20px; margin-bottom: 16px; }}
+  .kpi .lbl {{ font-size: 12px; color: #57606a; text-transform: uppercase; letter-spacing: .04em; }}
+  .kpi .val {{ font-size: 26px; font-weight: 700; margin-top: 4px; font-variant-numeric: tabular-nums; }}
+  .ok {{ color: #1a7f37; }} .warn {{ color: #9a6700; }}
+  svg text {{ font-family: inherit; font-size: 12px; fill: #24292f; }}
+  footer {{ text-align: center; color: #6e7781; font-size: 12px; margin: 24px 0 40px; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>RiskGuard v7.2.0 — Conformal Exposure &amp; Zero-Leakage Governance</h1>
+    <p>Synthetic drift-aware demo stream ({rep['splits']['oot_rows']} OOT rows, zero real PII) · Generated {ts}</p>
+  </header>
+  <div class="grid">
+    <div class="card kpi"><div class="lbl">OOT ROC-AUC / PR-AUC</div><div class="val">{rep['oot_metrics']['roc_auc']:.4f} / {rep['oot_metrics']['pr_auc']:.4f}</div></div>
+    <div class="card kpi"><div class="lbl">Mondrian vs Marginal Y=1</div><div class="val ok">{mond:.1f}% <span style="color:#57606a;font-size:15px">vs {marg:.1f}%</span></div></div>
+    <div class="card kpi"><div class="lbl">Zen vs Python Parity</div><div class="val ok">{par['zen_vs_python_mismatches']} mismatches</div></div>
+    <div class="card kpi"><div class="lbl">Shadow P&amp;L Net Savings</div><div class="val ok">${pnl['net_savings_vs_approve_all']:,.0f} ({pnl['net_savings_pct']:.1f}%)</div></div>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;font-size:16px">Minority Class (Fraud Y=1) Conformal Coverage</h2>
+    <svg width="100%" viewBox="0 0 540 96" role="img" aria-label="Mondrian vs Marginal Coverage">
+      <text x="0" y="24">Mondrian CP (class-conditional)</text>
+      <rect x="200" y="10" width="320" height="20" rx="4" fill="#eaeef2"/>
+      <rect x="200" y="10" width="{mond_w:.1f}" height="20" rx="4" fill="#0072B2"/>
+      <text x="526" y="24" text-anchor="end">{mond:.1f}%</text>
+      <text x="0" y="64">Marginal CP (collapsed on minority)</text>
+      <rect x="200" y="50" width="320" height="20" rx="4" fill="#eaeef2"/>
+      <rect x="200" y="50" width="{marg_w:.1f}" height="20" rx="4" fill="#D55E00"/>
+      <text x="526" y="64" text-anchor="end">{marg:.1f}%</text>
+    </svg>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;font-size:16px">Dollar Fraud Leakage Budget (target &le; 15%)</h2>
+    <svg width="100%" viewBox="0 0 540 96" role="img" aria-label="Dollar Leakage">
+      <text x="0" y="24">Static Dollar-CRC ({crc['status']})</text>
+      <rect x="200" y="10" width="320" height="20" rx="4" fill="#eaeef2"/>
+      <rect x="200" y="10" width="{crc_leak_w:.1f}" height="20" rx="4" fill="#009E73"/>
+      <text x="526" y="24" text-anchor="end">{float(crc['dollar_leakage_rate'])*100:.2f}%</text>
+      <text x="0" y="64">Delayed-ACI ({aci['censored_fraud_events_unobserved']} censored, {aci['status']})</text>
+      <rect x="200" y="50" width="320" height="20" rx="4" fill="#eaeef2"/>
+      <rect x="200" y="50" width="{aci_leak_w:.1f}" height="20" rx="4" fill="#56B4E9"/>
+      <text x="526" y="64" text-anchor="end">{float(aci['overall_dollar_leakage_rate'])*100:.2f}%</text>
+    </svg>
+  </div>
+  <div class="card">
+    <h2 style="margin-top:0;font-size:16px">Illustrative Shadow P&amp;L vs Approve-All (${base['total_cost']:,.2f})</h2>
+    <p style="margin:4px 0;font-size:14px">Fraud Dollars Saved: <strong>${pnl['fraud_dollars_saved']:,.2f}</strong> · False-Positive LTV Loss: <strong>${pnl['false_positive_ltv_loss']:,.2f}</strong> · Ops Cost: <strong>${pnl['ops_cost']:,.2f}</strong> · Bureau Saved: <strong>${pnl['bureau_cost_saved']:,.2f}</strong> · 95% Bootstrap CI: <strong>[${pnl['bootstrap']['ci95_low']:,.2f}, ${pnl['bootstrap']['ci95_high']:,.2f}]</strong></p>
+  </div>
+  <footer>Generated locally by <code>riskguard demo</code> · MIT License · Zero external CDN or JS dependencies</footer>
+</div>
+</body>
+</html>
+"""

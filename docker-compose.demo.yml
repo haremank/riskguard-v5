@@ -1,0 +1,8 @@
+services:
+  riskguard-demo:
+    build: .
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      - RISKGUARD_AUTH_REQUIRED=false
+    command: ["sh", "-c", "riskguard demo --out-dir /tmp/demo_out && uvicorn riskguard.gateway.api:app --host 0.0.0.0 --port 8000"]

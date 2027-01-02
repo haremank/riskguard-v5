@@ -221,3 +221,24 @@ CREATE TABLE IF NOT EXISTS gateway_runtime_state (
     state_value         TEXT NOT NULL,
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- v7.2 Append-only event-sourced outcome ledger (chargebacks, representment wins, reversals & partial recoveries)
+CREATE TABLE IF NOT EXISTS outcome_events (
+    event_id              TEXT PRIMARY KEY,
+    event_idempotency_key TEXT UNIQUE NOT NULL,
+    decision_id           TEXT NOT NULL REFERENCES decisions(decision_id),
+    event_type            TEXT NOT NULL CHECK (event_type IN (
+        'chargeback_filed', 'representment_won', 'chargeback_reversed', 'partial_recovery', 'analyst_relabel', 'matured_clean'
+    )),
+    label_state           SMALLINT NOT NULL CHECK (label_state IN (0, 1)),
+    delta_loss_amount     DOUBLE PRECISION NOT NULL,
+    effective_at          TIMESTAMPTZ NOT NULL,
+    label_source          TEXT NOT NULL,
+    created_at            TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_pg_outcome_events_decision_eff ON outcome_events(decision_id, effective_at DESC);
+
+DROP TRIGGER IF EXISTS trg_pg_outcome_events_immutable ON outcome_events;
+CREATE TRIGGER trg_pg_outcome_events_immutable
+BEFORE UPDATE OR DELETE ON outcome_events FOR EACH ROW EXECUTE FUNCTION forbid_mutation();

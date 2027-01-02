@@ -1,6 +1,6 @@
 [project]
 name = "riskguard"
-version = "7.1.1"
+version = "7.2.0"
 description = "Open-source conformal exposure control & zero-leakage risk governance harness (BAF, IEEE-CIS, ULB, GMSC)"
 readme = "README.md"
 license = {text = "MIT"}
@@ -20,7 +20,11 @@ dependencies = [
 ]
 
 [project.urls]
+Homepage = "https://github.com/haremank/riskguard-v5"
 Repository = "https://github.com/haremank/riskguard-v5"
+Documentation = "https://github.com/haremank/riskguard-v5/blob/main/docs/ARCHITECTURE.md"
+Changelog = "https://github.com/haremank/riskguard-v5/blob/main/CHANGELOG.md"
+Issues = "https://github.com/haremank/riskguard-v5/issues"
 
 [project.optional-dependencies]
 demo = [
