@@ -14,8 +14,11 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.12"
-      - name: Install dependencies (demo + modeling + gateway + llm + viz + dev + platform)
-        run: uv pip install --system -e ".[demo,modeling,gateway,llm,viz,dev,platform]"
+      - name: Create venv & install dependencies (demo + modeling + gateway + llm + viz + dev + platform)
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e ".[demo,modeling,gateway,llm,viz,dev,platform]"
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: Ruff fast bug check (F821,F401,E9) + full lint
         run: |
           ruff check --select F821,F401,E9 src tests scripts
